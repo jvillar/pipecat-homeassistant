@@ -5618,7 +5618,9 @@ async def _run_bot_session(
             logger.info("Client connected to flow {}", flow.id)
             if _flow_enabled(flow):
                 logger.warning("Pipecat Flows are ignored for speech-to-speech runtime {}", provider_kind)
-            if provider_kind == "openai_live" or is_esphome_satellite or is_browser_pcm or flow.greeting.strip():
+            # An ESPHome satellite connects when the wake word fires and its audio is already on the way: a response
+            # forced here answers an empty conversation (the model improvises) instead of what the user is saying.
+            if provider_kind == "openai_live" or is_browser_pcm or flow.greeting.strip():
                 await worker.queue_frames([LLMRunFrame()])
 
         @transport.event_handler("on_client_disconnected")
