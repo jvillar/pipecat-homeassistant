@@ -1,0 +1,89 @@
+--- a/pipecat/services/openai/live/llm.py
++++ b/pipecat/services/openai/live/llm.py
+@@ -360,6 +360,14 @@
+         self._resampler = create_stream_resampler()
+         self._warned_audio_dropped = False
+ 
++        # The server can end a session on its own (reason "expired"). The
++        # session is then reopened lazily, when the user speaks again, and the
++        # audio that arrives meanwhile is held so the first words are not lost.
++        self._closing_requested = False
++        self._session_lost = False
++        self._reopen_task: asyncio.Task | None = None
++        self._held_audio: list[InputAudioRawFrame] = []
++
+         # Turns assembled from transcript fragments, one per direction: in
+         # full duplex the user and the model can be speaking at once.
+         self._user_turn = _TurnGrouper(gap_secs=TURN_GAP_SECS)
+@@ -719,13 +727,16 @@
+         if not self._websocket or not self._session_started:
+             return
+         self._session_closed_event.clear()
+-        await self.send_client_event(events.SessionCloseEvent())
++        self._closing_requested = True
+         try:
++            await self.send_client_event(events.SessionCloseEvent())
+             await asyncio.wait_for(
+                 self._session_closed_event.wait(), timeout=SESSION_CLOSE_TIMEOUT_SECS
+             )
+         except TimeoutError:
+             logger.warning(f"{self}: timed out waiting for session.closed")
++        finally:
++            self._closing_requested = False
+ 
+     async def _ws_send(self, message: dict[str, Any]):
+         try:
+@@ -798,6 +809,8 @@
+         # tools that changed while it was starting are sent now.
+         await self._maybe_send_tools_update()
+         await self._call_event_handler("on_session_started", evt.session)
++        if self._held_audio:
++            await self._flush_held_audio()
+         if self._opening_instruction:
+             # Speakable context is how the API asks the model to open the
+             # conversation; the model paraphrases rather than reads it out.
+@@ -809,6 +822,11 @@
+         if evt.usage:
+             await self._report_usage(evt.usage)
+         self._session_started = False
++        if not self._closing_requested and not self._disconnecting:
++            # Not reopened here: reset_conversation must not run in the
++            # receive task, and nobody may be talking for a long while.
++            logger.info(f"{self}: session closed by the server ({evt.reason}); reopening on next user audio")
++            self._session_lost = True
+         self._session_closed_event.set()
+ 
+     async def _handle_evt_error(self, evt: events.ErrorEvent):
+@@ -827,8 +845,32 @@
+     #
+     # audio
+     #
++
++    async def _reopen_lost_session(self):
++        try:
++            await self.reset_conversation()
++        except Exception as e:
++            self._held_audio.clear()
++            await self.push_error(error_msg=f"Error reopening the session: {e}", exception=e)
++        finally:
++            self._reopen_task = None
+ 
++    async def _flush_held_audio(self):
++        held, self._held_audio = self._held_audio, []
++        for frame in held:
++            await self._send_user_audio(frame)
++
+     async def _send_user_audio(self, frame: InputAudioRawFrame):
++        if not self._session_started and (self._session_lost or self._reopen_task):
++            self._held_audio.append(frame)
++            # about 10 s at 20 ms per frame; older audio is not worth replaying
++            del self._held_audio[:-500]
++            if self._reopen_task is None:
++                self._session_lost = False
++                self._reopen_task = self.create_task(
++                    self._reopen_lost_session(), f"{self}::reopen_lost_session"
++                )
++            return
+         if not self._session_started:
+             if not self._warned_audio_dropped:
+                 self._warned_audio_dropped = True

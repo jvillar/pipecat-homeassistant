@@ -30,6 +30,7 @@ RUN apt-get update \
         libsqlite3-0 \
         libssl-dev \
         libvpx7 \
+        patch \
         uuid-dev \
     && rm -rf /var/lib/apt/lists/*
 
@@ -43,6 +44,13 @@ RUN if [ "${LEGACY_AMD64_NUMPY}" = "true" ]; then \
     fi
 COPY app/ /tmp/pipecat_assist/app/
 RUN pip3 install --no-deps /tmp/pipecat_assist && rm -rf /tmp/pipecat_assist
+
+# Fixes to the pinned pipecat-ai release, applied until they are released upstream.
+# A patch that no longer applies fails the build instead of shipping unpatched code.
+COPY patches/*.patch /tmp/pipecat_patches/
+RUN site="$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+    && for p in /tmp/pipecat_patches/*.patch; do patch --forward -p1 -d "$site" < "$p" || exit 1; done \
+    && rm -rf /tmp/pipecat_patches
 
 COPY app/ /app/
 COPY root/ /

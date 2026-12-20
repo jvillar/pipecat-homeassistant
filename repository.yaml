@@ -1,4 +1,4 @@
-name: Pipecat Home Assistant
-url: https://github.com/kyvaith/pipecat-homeassistant
-maintainer: kyvaith
+name: Pipecat Home Assistant (jvillar fork)
+url: https://github.com/jvillar/pipecat-homeassistant
+maintainer: jvillar (fork of kyvaith/pipecat-homeassistant)
 
