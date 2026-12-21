@@ -97,6 +97,7 @@ from app.audio_debug import (
     create_audio_debug_session,
     list_audio_recordings,
 )
+from app.area_satelite import area_del_aparato, instrucciones_con_habitacion
 from app.esphome_provisioner import ESPHomeProvisioner
 from app.mcp_bridge import (
     CombinedMCPBridge,
@@ -4617,6 +4618,29 @@ def _runner_body(runner_args: RunnerArguments) -> dict[str, Any]:
     return request_data if isinstance(request_data, dict) else body
 
 
+_AREAS_SATELITE: dict[str, str] = {}
+
+
+async def _area_satelite(client_id: str) -> str | None:
+    """Area of a satellite, asked once to Home Assistant (only a found area is remembered)."""
+
+    if client_id in _AREAS_SATELITE:
+        return _AREAS_SATELITE[client_id]
+    token = os.getenv("SUPERVISOR_TOKEN", "")
+    if not token:
+        return None
+    async with httpx.AsyncClient(
+        base_url=f"{SUPERVISOR_URL}/core/api",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=5.0,
+    ) as cliente:
+        area = await area_del_aparato(cliente, client_id)
+    logger.info("Satellite client_id={} speaks from area={}", client_id, area)
+    if area:
+        _AREAS_SATELITE[client_id] = area
+    return area
+
+
 def _session_client_id(runner_args: RunnerArguments, flow: FlowConfig) -> str:
     body = _runner_body(runner_args)
     for key in ("client_id", "device_id", "satellite_id", "source"):
@@ -5442,6 +5466,11 @@ async def _run_bot_session(
     is_browser_pcm = session_body.get("transport") == "browser-pcm"
     client_id = _session_client_id(runner_args, flow)
     language_override = str(session_body.get("language") or "").strip() or None
+    if is_esphome_satellite and client_id:
+        area = await _area_satelite(client_id)
+        flow = flow.model_copy(
+            update={"instructions": instrucciones_con_habitacion(flow.instructions, area)}
+        )
 
     mcp_tools_schema = None
     if bridge:

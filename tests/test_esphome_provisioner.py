@@ -16,6 +16,7 @@ if ADDON_ROOT.is_dir():
 
 from app.esphome_provisioner import (  # noqa: E402
     ESPHomeProvisioner,
+    aparato_de_accion,
     build_esphome_endpoint,
     find_provision_actions,
 )
@@ -43,6 +44,18 @@ class ESPHomeProvisionerUnitTests(unittest.TestCase):
             "ws://homeassistant.local:7860/api/assist/esphome"
             "?token=device-secret&flow_id=default",
         )
+
+    def test_endpoint_names_the_device_after_the_flow(self):
+        endpoint = build_esphome_endpoint(
+            _config(),
+            {"internal_url": "http://homeassistant.local:8123"},
+            client_id="pantalla_despacho",
+        )
+        self.assertTrue(endpoint.endswith("&flow_id=default&client_id=pantalla_despacho"), endpoint)
+
+    def test_device_name_comes_from_the_action(self):
+        self.assertEqual(aparato_de_accion("pantalla_despacho_provision_pipecat"), "pantalla_despacho")
+        self.assertEqual(aparato_de_accion("provision_pipecat"), "")
 
     def test_explicit_runner_host_wins_and_ipv6_is_bracketed(self):
         endpoint = build_esphome_endpoint(
@@ -127,12 +140,15 @@ class ESPHomeProvisionerRequestTests(unittest.IsolatedAsyncioTestCase):
                 "/core/api/services/esphome/bedroom_provision_pipecat",
             },
         )
-        for _path, payload in posts:
-            self.assertEqual(
-                payload["endpoint"],
-                "ws://192.168.1.20:7860/api/assist/esphome"
-                "?token=device-secret&flow_id=default",
-            )
+        # each device gets its own name in the address
+        self.assertEqual(
+            {path.rsplit("/", 1)[1]: payload["endpoint"] for path, payload in posts},
+            {
+                f"{device}_provision_pipecat": "ws://192.168.1.20:7860/api/assist/esphome"
+                f"?token=device-secret&flow_id=default&client_id={device}"
+                for device in ("hub", "bedroom")
+            },
+        )
         self.assertNotIn("device-secret", repr(status))
         self.assertNotIn("supervisor-secret", repr(status))
 

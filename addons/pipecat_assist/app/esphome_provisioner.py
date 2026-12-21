@@ -37,7 +37,15 @@ def _format_host(host: str) -> str:
     return host
 
 
-def build_esphome_endpoint(config: Any, ha_config: dict[str, Any] | None = None) -> str:
+def aparato_de_accion(nombre: str) -> str:
+    """ESPHome device name of a provisioning action (`<device>_provision_pipecat`)."""
+
+    return nombre[: -len(PROVISION_ACTION_SUFFIX)] if nombre.endswith(PROVISION_ACTION_SUFFIX) else ""
+
+
+def build_esphome_endpoint(
+    config: Any, ha_config: dict[str, Any] | None = None, client_id: str = ""
+) -> str:
     """Build the authenticated device endpoint without exposing it in status."""
 
     host = _host_from_value(getattr(config, "runner_host", ""))
@@ -55,6 +63,7 @@ def build_esphome_endpoint(config: Any, ha_config: dict[str, Any] | None = None)
             for key, value in {
                 "token": getattr(config, "satellite_shared_secret", ""),
                 "flow_id": getattr(config, "selected_flow_id", ""),
+                "client_id": client_id,
             }.items()
             if value
         }
@@ -186,9 +195,12 @@ class ESPHomeProvisioner:
                     if isinstance(payload, dict):
                         ha_config = payload
 
-                endpoint = build_esphome_endpoint(config, ha_config)
                 provisioned = 0
                 for action in actions:
+                    # each device gets its own name in the address, so Pipecat knows which room it speaks from
+                    endpoint = build_esphome_endpoint(
+                        config, ha_config, client_id=aparato_de_accion(action)
+                    )
                     response = await client.post(
                         f"/services/esphome/{action}",
                         json={"endpoint": endpoint},
