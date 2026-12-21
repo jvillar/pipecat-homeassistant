@@ -44,9 +44,21 @@ def service(monkeypatch):
     async def send_client_event(event):
         svc.sent.append(event)
 
-    async def reset_conversation():
-        svc.resets += 1
+    svc.connect_fails = 0
+
+    async def disconnect():
         svc._api_session_ready = False
+        svc._websocket = None
+
+    async def connect():
+        # The real service runs as a satellite pipeline: no LLM context was ever set.
+        assert svc._context is None
+        svc.resets += 1
+        if svc.connect_fails:
+            svc.connect_fails -= 1
+            svc._websocket = None
+            return
+        svc._websocket = object()
         await asyncio.sleep(0)
         await svc._handle_evt_session_updated(None)
 
@@ -57,7 +69,8 @@ def service(monkeypatch):
         return audio
 
     monkeypatch.setattr(svc, "send_client_event", send_client_event)
-    monkeypatch.setattr(svc, "reset_conversation", reset_conversation)
+    monkeypatch.setattr(svc, "_disconnect", disconnect)
+    monkeypatch.setattr(svc, "_connect", connect)
     monkeypatch.setattr(svc, "push_error", push_error)
     monkeypatch.setattr(svc._resampler, "resample", passthrough)
     monkeypatch.setattr(svc, "create_task", lambda coro, name=None: asyncio.ensure_future(coro))
@@ -104,3 +117,17 @@ async def test_audio_is_sent_directly_while_the_session_is_alive(service):
     await service._send_user_audio(_audio(3))
     assert service.resets == 0
     assert len(_audio_events(service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reopen_is_retried_on_the_next_user_audio(service):
+    service.connect_fails = 1
+    await service._handle_session_expired(_expired())
+    await service._send_user_audio(_audio(4))
+    await _settle()
+    assert service.resets == 1
+    assert _audio_events(service) == []
+    await service._send_user_audio(_audio(5))
+    await _settle()
+    assert service.resets == 2
+    assert len(_audio_events(service)) >= 1

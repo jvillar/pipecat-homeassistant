@@ -1,5 +1,5 @@
 --- a/pipecat/services/openai/realtime/llm.py	2026-12-21 10:34:34
-+++ b/pipecat/services/openai/realtime/llm.py	2026-12-21 10:34:41
++++ b/pipecat/services/openai/realtime/llm.py	2026-12-21 12:12:46
 @@ -360,6 +360,13 @@
          self._disconnecting = False
          self._api_session_ready = False
@@ -33,10 +33,11 @@
          # Now that we've configured the session, we can run the LLM if we need to.
          if self._run_llm_when_api_session_ready:
              self._run_llm_when_api_session_ready = False
-@@ -1248,6 +1260,31 @@
+@@ -1247,6 +1259,42 @@
+                     future.set_exception(Exception(evt.error.message))
              return True
          return False
- 
++
 +    async def _handle_session_expired(self, evt) -> bool:
 +        """Mark the session for reopening if the server ended it for its maximum duration."""
 +        if getattr(evt.error, "code", None) != "session_expired":
@@ -49,11 +50,22 @@
 +        return True
 +
 +    async def _reopen_lost_session(self):
++        # Not reset_conversation(): it assumes an LLM context, and a voice
++        # satellite pipeline may never have set one.
 +        try:
-+            await self.reset_conversation()
++            await self._disconnect()
++            self._llm_needs_conversation_setup = True
++            if self._context:
++                await self._process_completed_function_calls(send_new_results=False)
++            await self._connect()
++            if not self._websocket:
++                # _connect already reported why; try again on the next user audio
++                self._held_audio.clear()
++                self._session_lost = True
 +        except Exception as e:
 +            self._held_audio.clear()
-+            await self.push_error(error_msg=f"Error reopening the session: {e}", exception=e)
++            self._session_lost = True
++            await self.push_error(error_msg=f"Error reopening the session: {e!r}", exception=e)
 +        finally:
 +            self._reopen_task = None
 +
@@ -61,11 +73,10 @@
 +        held, self._held_audio = self._held_audio, []
 +        for frame in held:
 +            await self._send_user_audio(frame)
-+
+ 
      async def _handle_evt_error(self, evt):
          # Errors are fatal to this connection. Send an ErrorFrame.
-         await self.push_error(error_msg=f"Error: {evt}")
-@@ -1404,6 +1441,16 @@
+@@ -1404,6 +1452,16 @@
              )
  
      async def _send_user_audio(self, frame: InputAudioRawFrame):
