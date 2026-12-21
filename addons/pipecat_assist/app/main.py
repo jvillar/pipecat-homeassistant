@@ -97,7 +97,8 @@ from app.audio_debug import (
     create_audio_debug_session,
     list_audio_recordings,
 )
-from app.area_satelite import area_del_aparato, instrucciones_con_habitacion
+from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones_con_habitacion
+from app.registro_conversacion import registrar_conversacion
 from app.esphome_provisioner import ESPHomeProvisioner
 from app.mcp_bridge import (
     CombinedMCPBridge,
@@ -5460,7 +5461,7 @@ async def _run_bot_session(
     client_id = _session_client_id(runner_args, flow)
     language_override = str(session_body.get("language") or "").strip() or None
     if is_esphome_satellite and client_id:
-        area = await _area_satelite(client_id)
+        area = await _area_satelite(aparato_de_sesion(client_id))
         flow = flow.model_copy(
             update={"instructions": instrucciones_con_habitacion(flow.instructions, area)}
         )
@@ -5608,6 +5609,7 @@ async def _run_bot_session(
             user_params=user_params,
             realtime_service_mode=provider_kind != "openai_live",
         )
+        registrar_conversacion(user_aggregator, assistant_aggregator, aparato_de_sesion(client_id))
 
         if config.audio_debug_enabled:
             try:

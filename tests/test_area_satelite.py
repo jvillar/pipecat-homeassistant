@@ -60,3 +60,12 @@ class AreaSateliteTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AparatoDeSesionTests(unittest.TestCase):
+    def test_quita_el_flujo_del_nombre(self):
+        from app.area_satelite import aparato_de_sesion
+
+        self.assertEqual(aparato_de_sesion("openai-realtime:pantalla_despacho"), "pantalla_despacho")
+        self.assertEqual(aparato_de_sesion("pantalla_despacho"), "pantalla_despacho")
+        self.assertEqual(aparato_de_sesion("openai-realtime:192.168.18.34"), "192.168.18.34")

@@ -38,3 +38,9 @@ def instrucciones_con_habitacion(texto: str, area: str | None) -> str:
     if not area:
         return texto
     return f"{texto}\n\nHablas desde: {area}. Si no se nombra la habitación, es esta."
+
+
+def aparato_de_sesion(client_id: str) -> str:
+    """Pipecat names a session `<flow>:<device>`; the device name is what Home Assistant knows."""
+
+    return client_id.split(":", 1)[1] if ":" in client_id else client_id
