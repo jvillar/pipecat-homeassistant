@@ -1,0 +1,84 @@
+--- a/pipecat/services/openai/realtime/llm.py	2026-12-21 10:34:34
++++ b/pipecat/services/openai/realtime/llm.py	2026-12-21 10:34:41
+@@ -360,6 +360,13 @@
+         self._disconnecting = False
+         self._api_session_ready = False
+         self._run_llm_when_api_session_ready = False
++
++        # The API ends every session after 60 minutes (error session_expired).
++        # The session is then reopened lazily, when the user speaks again, and
++        # the audio that arrives meanwhile is held so the first words are not lost.
++        self._session_lost = False
++        self._reopen_task = None
++        self._held_audio: list[InputAudioRawFrame] = []
+ 
+         self._current_assistant_response = None
+         self._current_audio_response = None
+@@ -957,6 +964,9 @@
+                         "conversation_already_has_active_response",
+                     ):
+                         logger.debug(f"{self} {evt.error.message}")
++                    elif await self._handle_session_expired(evt):
++                        # the server closes this websocket next
++                        return
+                     else:
+                         await self._handle_evt_error(evt)
+                         # errors are fatal, so exit the receive loop
+@@ -971,6 +981,8 @@
+     async def _handle_evt_session_updated(self, evt):
+         # If this is our first context frame, run the LLM
+         self._api_session_ready = True
++        if self._held_audio:
++            await self._flush_held_audio()
+         # Now that we've configured the session, we can run the LLM if we need to.
+         if self._run_llm_when_api_session_ready:
+             self._run_llm_when_api_session_ready = False
+@@ -1248,6 +1260,31 @@
+             return True
+         return False
+ 
++    async def _handle_session_expired(self, evt) -> bool:
++        """Mark the session for reopening if the server ended it for its maximum duration."""
++        if getattr(evt.error, "code", None) != "session_expired":
++            return False
++        # Not reopened here: reset_conversation must not run in the receive
++        # task, and nobody may be talking for a long while.
++        logger.info(f"{self}: session expired on the server; reopening on next user audio")
++        self._api_session_ready = False
++        self._session_lost = True
++        return True
++
++    async def _reopen_lost_session(self):
++        try:
++            await self.reset_conversation()
++        except Exception as e:
++            self._held_audio.clear()
++            await self.push_error(error_msg=f"Error reopening the session: {e}", exception=e)
++        finally:
++            self._reopen_task = None
++
++    async def _flush_held_audio(self):
++        held, self._held_audio = self._held_audio, []
++        for frame in held:
++            await self._send_user_audio(frame)
++
+     async def _handle_evt_error(self, evt):
+         # Errors are fatal to this connection. Send an ErrorFrame.
+         await self.push_error(error_msg=f"Error: {evt}")
+@@ -1404,6 +1441,16 @@
+             )
+ 
+     async def _send_user_audio(self, frame: InputAudioRawFrame):
++        if not self._api_session_ready and (self._session_lost or self._reopen_task):
++            self._held_audio.append(frame)
++            # about 10 s at 20 ms per frame; older audio is not worth replaying
++            del self._held_audio[:-500]
++            if self._reopen_task is None:
++                self._session_lost = False
++                self._reopen_task = self.create_task(
++                    self._reopen_lost_session(), f"{self}::reopen_lost_session"
++                )
++            return
+         # The session's input format is PCM at a fixed 24 kHz.
+         audio = frame.audio
+         if frame.sample_rate != OPENAI_SAMPLE_RATE:
