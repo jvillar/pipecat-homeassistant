@@ -1,0 +1,15 @@
+--- a/pipecat/services/openai/realtime/llm.py
++++ b/pipecat/services/openai/realtime/llm.py
+@@ -1276,6 +1276,12 @@
+     async def _create_response(self):
+         if not self._api_session_ready:
+             self._run_llm_when_api_session_ready = True
++            return
++
++        if self._open_function_calls:
++            # A tool call is still running: a response now would be spoken without its
++            # result. The result's context frame asks for the response when it arrives.
++            logger.debug("Tool call still running — no response until its result arrives")
+             return
+ 
+         if self._response_active:
