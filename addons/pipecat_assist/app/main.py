@@ -2863,7 +2863,7 @@ def _enabled_step(flow: FlowConfig, kind: str):
 def _flow_with_mcp_context(flow: FlowConfig, bridge: CombinedMCPBridge | None) -> FlowConfig:
     """Attach fresh household context without changing saved pipeline settings."""
 
-    if not bridge or not bridge.prompt_context:
+    if not bridge or not bridge.prompt_context or not flow.mcp_prompt_context:
         return flow
     return flow.model_copy(
         update={"instructions": f"{flow.instructions}\n\n{bridge.prompt_context}"}

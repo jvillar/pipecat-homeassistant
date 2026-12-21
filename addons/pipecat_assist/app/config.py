@@ -557,6 +557,9 @@ class FlowConfig(BaseModel):
     reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = None
     mcp_enabled: bool = True
     mcp_tool_allowlist: list[str] = Field(default_factory=list)
+    # Home Assistant's own Assist prompt (rules and a list of every exposed entity); a flow with its own
+    # instructions and tools can leave it out so the two do not contradict each other.
+    mcp_prompt_context: bool = True
     memory_enabled: bool = True
     web_search_enabled: bool = False
     video_enabled: bool = False
