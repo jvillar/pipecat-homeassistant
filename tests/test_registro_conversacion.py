@@ -1,3 +1,10 @@
+import sys
+from pathlib import Path
+
+ADDON_ROOT = Path(__file__).resolve().parents[1] / "addons" / "pipecat_assist"
+if ADDON_ROOT.is_dir():
+    sys.path.insert(0, str(ADDON_ROOT))
+
 import asyncio
 import unittest
 from types import SimpleNamespace
@@ -31,3 +38,17 @@ class RegistroConversacionTests(unittest.TestCase):
                 "Conversation pantalla_despacho assistant (interrupted): Luces apagadas.",
             ],
         )
+
+
+class RegistroConOidoTests(unittest.TestCase):
+    def test_guarda_lo_oido_para_las_herramientas(self):
+        from app.oido import OidoDeSesion
+
+        async def caso():
+            usuario, asistente, oido = _Agregador(), _Agregador(), OidoDeSesion()
+            registrar_conversacion(usuario, asistente, "pantalla_despacho", lambda _l: None, oido=oido)
+            await usuario.manejadores["on_user_turn_started"](usuario, None)
+            await usuario.manejadores["on_user_turn_message_added"](usuario, SimpleNamespace(content="Fui al despacho."))
+            return await oido.ultimo(espera=0.1)
+
+        self.assertEqual(asyncio.run(caso()), "Fui al despacho.")

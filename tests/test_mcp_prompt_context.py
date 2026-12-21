@@ -1,3 +1,10 @@
+import sys
+from pathlib import Path
+
+ADDON_ROOT = Path(__file__).resolve().parents[1] / "addons" / "pipecat_assist"
+if ADDON_ROOT.is_dir():
+    sys.path.insert(0, str(ADDON_ROOT))
+
 import unittest
 from types import SimpleNamespace
 

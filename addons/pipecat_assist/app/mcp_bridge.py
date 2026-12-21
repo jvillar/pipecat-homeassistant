@@ -16,6 +16,8 @@ from typing import Any
 import httpx
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+
+from app.oido import CAMPO as OIDO, OidoDeSesion
 from mcp.client.session_group import StreamableHttpParameters
 from mcp.shared.exceptions import MCPError
 
@@ -455,6 +457,8 @@ class CombinedMCPBridge:
         self.bridges: list[tuple[dict[str, Any], HomeAssistantMCPBridge]] = []
         self._tool_routes: dict[str, tuple[HomeAssistantMCPBridge, str]] = {}
         self._tools_schema: ToolsSchema | None = None
+        self._tools_with_oido: set[str] = set()
+        self.oido: OidoDeSesion | None = None
         self.prompt_context = ""
 
     async def __aenter__(self) -> "CombinedMCPBridge":
@@ -523,6 +527,7 @@ class CombinedMCPBridge:
         prompt_parts: list[str] = []
         routes: dict[str, tuple[HomeAssistantMCPBridge, str]] = {}
         seen: set[str] = set()
+        tools_with_oido: set[str] = set()
 
         for spec, bridge in self.bridges:
             schema = await bridge.tools_schema(
@@ -546,6 +551,10 @@ class CombinedMCPBridge:
                 seen.add(public_name)
                 routes[public_name] = (bridge, original_name)
                 public_properties = _sanitize_tool_properties(tool.properties)
+                if OIDO in public_properties:
+                    # filled by Pipecat with the recognizer's transcript, never by the model
+                    public_properties = {k: v for k, v in public_properties.items() if k != OIDO}
+                    tools_with_oido.add(public_name)
                 public_tools.append(
                     FunctionSchema(
                         name=public_name,
@@ -560,6 +569,7 @@ class CombinedMCPBridge:
                 )
 
         self._tool_routes = routes
+        self._tools_with_oido = tools_with_oido
         self.prompt_context = "\n\n".join(prompt_parts)[:48000]
         self._tools_schema = ToolsSchema(standard_tools=public_tools)
         return self._tools_schema
@@ -586,6 +596,11 @@ class CombinedMCPBridge:
         if not route:
             raise RuntimeError(f"Unknown MCP tool: {name}")
         bridge, original_name = route
+        if name in self._tools_with_oido:
+            arguments = dict(arguments)
+            arguments.pop(OIDO, None)
+            if self.oido is not None:
+                arguments[OIDO] = await self.oido.ultimo()
         return await bridge.call_tool(original_name, arguments)
 
 

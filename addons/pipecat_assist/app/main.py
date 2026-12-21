@@ -98,6 +98,7 @@ from app.audio_debug import (
     list_audio_recordings,
 )
 from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones_con_habitacion
+from app.oido import OidoDeSesion
 from app.registro_conversacion import registrar_conversacion
 from app.esphome_provisioner import ESPHomeProvisioner
 from app.mcp_bridge import (
@@ -5609,7 +5610,12 @@ async def _run_bot_session(
             user_params=user_params,
             realtime_service_mode=provider_kind != "openai_live",
         )
-        registrar_conversacion(user_aggregator, assistant_aggregator, aparato_de_sesion(client_id))
+        oido = OidoDeSesion()
+        if bridge is not None:
+            bridge.oido = oido
+        registrar_conversacion(
+            user_aggregator, assistant_aggregator, aparato_de_sesion(client_id), oido=oido
+        )
 
         if config.audio_debug_enabled:
             try:
