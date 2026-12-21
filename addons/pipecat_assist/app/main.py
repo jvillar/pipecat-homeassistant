@@ -4618,14 +4618,9 @@ def _runner_body(runner_args: RunnerArguments) -> dict[str, Any]:
     return request_data if isinstance(request_data, dict) else body
 
 
-_AREAS_SATELITE: dict[str, str] = {}
-
-
 async def _area_satelite(client_id: str) -> str | None:
-    """Area of a satellite, asked once to Home Assistant (only a found area is remembered)."""
+    """Room a satellite speaks from, asked to Home Assistant at each session (it can be changed on the screen)."""
 
-    if client_id in _AREAS_SATELITE:
-        return _AREAS_SATELITE[client_id]
     token = os.getenv("SUPERVISOR_TOKEN", "")
     if not token:
         return None
@@ -4636,8 +4631,6 @@ async def _area_satelite(client_id: str) -> str | None:
     ) as cliente:
         area = await area_del_aparato(cliente, client_id)
     logger.info("Satellite client_id={} speaks from area={}", client_id, area)
-    if area:
-        _AREAS_SATELITE[client_id] = area
     return area
 
 

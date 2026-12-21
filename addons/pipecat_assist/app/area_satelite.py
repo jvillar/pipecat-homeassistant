@@ -9,11 +9,14 @@ from loguru import logger
 
 _ID = re.compile(r"[a-z0-9_]+")
 
-# Area of the first entity named after the device (`*.<client_id>_*`): ESPHome names every entity that way.
+# The screen's «default room» selector (select.<client_id>_habitacion_por_defecto) if it has one; if not, the area of
+# the first entity named after the device (`*.<client_id>_*`: ESPHome names every entity that way).
 _PLANTILLA = (
+    "{{% set elegida = states('select.{id}_habitacion_por_defecto') %}}"
+    "{{% if elegida not in ['unknown', 'unavailable', ''] %}}{{{{ elegida }}}}{{% else %}}"
     "{{% set ns = namespace(a='') %}}"
     "{{% for s in states if not ns.a and s.entity_id.split('.')[1].startswith('{id}_') %}}"
-    "{{% set ns.a = area_name(s.entity_id) or '' %}}{{% endfor %}}{{{{ ns.a }}}}"
+    "{{% set ns.a = area_name(s.entity_id) or '' %}}{{% endfor %}}{{{{ ns.a }}}}{{% endif %}}"
 )
 
 

@@ -30,6 +30,8 @@ class AreaSateliteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await area_del_aparato(cliente, "pantalla_despacho"), "Despacho")
         self.assertEqual(vistos[0].url.path, "/api/template")
         self.assertIn(b"pantalla_despacho", vistos[0].content)
+        # the screen's own «default room» selector wins over the device area
+        self.assertIn(b"select.pantalla_despacho_habitacion_por_defecto", vistos[0].content)
 
     async def test_no_area(self):
         async with _cliente("", []) as cliente:
