@@ -404,6 +404,10 @@ sentry-sdk==2.73.0
     # via fastapi-cloud-cli
 shellingham==1.5.4
     # via typer
+sherpa-onnx==2.0.4
+    # via pipecat-assist (addons/pipecat_assist/pyproject.toml)
+sherpa-onnx-core==2.0.4
+    # via sherpa-onnx
 six==1.17.0
     # via python-dateutil
 smithy-aws-core==0.9.0

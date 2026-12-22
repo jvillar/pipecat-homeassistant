@@ -45,6 +45,12 @@ RUN if [ "${LEGACY_AMD64_NUMPY}" = "true" ]; then \
 COPY app/ /tmp/pipecat_assist/app/
 RUN pip3 install --no-deps /tmp/pipecat_assist && rm -rf /tmp/pipecat_assist
 
+# Voiceprint model for "who is speaking" (app/huella.py): CAM++ trained on VoxCeleb, from the sherpa-onnx releases.
+# A different file fails the build instead of shipping an unknown model.
+RUN mkdir -p /opt/huellas \
+    && python3 -c "import urllib.request; urllib.request.urlretrieve('https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx', '/opt/huellas/campplus.onnx')" \
+    && echo "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5  /opt/huellas/campplus.onnx" | sha256sum -c -
+
 # Fixes to the pinned pipecat-ai release, applied until they are released upstream.
 # A patch that no longer applies fails the build instead of shipping unpatched code.
 COPY patches/*.patch /tmp/pipecat_patches/

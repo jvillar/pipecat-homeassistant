@@ -18,6 +18,9 @@ from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 
 from app.oido import CAMPO as OIDO, OidoDeSesion
+
+# hidden tool field -> the session object (an attribute of the bridge) whose ultimo() fills it
+OCULTOS = {OIDO: "oido", "hablante": "hablante"}
 from mcp.client.session_group import StreamableHttpParameters
 from mcp.shared.exceptions import MCPError
 
@@ -457,8 +460,10 @@ class CombinedMCPBridge:
         self.bridges: list[tuple[dict[str, Any], HomeAssistantMCPBridge]] = []
         self._tool_routes: dict[str, tuple[HomeAssistantMCPBridge, str]] = {}
         self._tools_schema: ToolsSchema | None = None
-        self._tools_with_oido: set[str] = set()
+        # hidden fields Pipecat fills for the tools that declare them; the model never sees or sets them
+        self._tools_hidden: dict[str, set[str]] = {}
         self.oido: OidoDeSesion | None = None
+        self.hablante: Any = None
         self.prompt_context = ""
 
     async def __aenter__(self) -> "CombinedMCPBridge":
@@ -527,7 +532,7 @@ class CombinedMCPBridge:
         prompt_parts: list[str] = []
         routes: dict[str, tuple[HomeAssistantMCPBridge, str]] = {}
         seen: set[str] = set()
-        tools_with_oido: set[str] = set()
+        tools_hidden: dict[str, set[str]] = {}
 
         for spec, bridge in self.bridges:
             schema = await bridge.tools_schema(
@@ -551,10 +556,10 @@ class CombinedMCPBridge:
                 seen.add(public_name)
                 routes[public_name] = (bridge, original_name)
                 public_properties = _sanitize_tool_properties(tool.properties)
-                if OIDO in public_properties:
-                    # filled by Pipecat with the recognizer's transcript, never by the model
-                    public_properties = {k: v for k, v in public_properties.items() if k != OIDO}
-                    tools_with_oido.add(public_name)
+                hidden = {k for k in public_properties if k in OCULTOS}
+                if hidden:
+                    public_properties = {k: v for k, v in public_properties.items() if k not in hidden}
+                    tools_hidden[public_name] = hidden
                 public_tools.append(
                     FunctionSchema(
                         name=public_name,
@@ -569,7 +574,7 @@ class CombinedMCPBridge:
                 )
 
         self._tool_routes = routes
-        self._tools_with_oido = tools_with_oido
+        self._tools_hidden = tools_hidden
         self.prompt_context = "\n\n".join(prompt_parts)[:48000]
         self._tools_schema = ToolsSchema(standard_tools=public_tools)
         return self._tools_schema
@@ -596,11 +601,13 @@ class CombinedMCPBridge:
         if not route:
             raise RuntimeError(f"Unknown MCP tool: {name}")
         bridge, original_name = route
-        if name in self._tools_with_oido:
-            arguments = dict(arguments)
-            arguments.pop(OIDO, None)
-            if self.oido is not None:
-                arguments[OIDO] = await self.oido.ultimo()
+        hidden = self._tools_hidden.get(name)
+        if hidden:
+            arguments = {k: v for k, v in arguments.items() if k not in hidden}
+            for campo in hidden:
+                fuente = getattr(self, OCULTOS[campo])
+                if fuente is not None:
+                    arguments[campo] = await fuente.ultimo()
         return await bridge.call_tool(original_name, arguments)
 
 

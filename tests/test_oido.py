@@ -99,3 +99,40 @@ class PuenteConOidoTests(unittest.TestCase):
                 ("script__voz_consultar", {"que": "coche"}),
             ],
         )
+
+
+class PuenteConHablanteTests(unittest.TestCase):
+    def test_las_herramientas_con_hablante_reciben_quien_habla_y_el_modelo_no_lo_ve(self):
+        from app.huella import HablanteDeSesion
+
+        class _PuenteHablante(_Puente):
+            async def tools_schema(self, **_):
+                return ToolsSchema(
+                    standard_tools=[
+                        FunctionSchema(
+                            name="script__voz_consultar",
+                            description="Consulta",
+                            properties={"que": {"type": "string"}, "hablante": {"type": "string"}},
+                            required=["que"],
+                        )
+                    ]
+                )
+
+        async def caso():
+            puente = _PuenteHablante()
+            combinado = CombinedMCPBridge([])
+            combinado.bridges = [({"id": "ha", "prefer_unprefixed": True}, puente)]
+            herramientas = await combinado.tools_schema()
+            visible = herramientas.standard_tools[0].properties
+            combinado.hablante = HablanteDeSesion()
+            combinado.hablante.turno_empieza()
+            combinado.hablante.listo({"persona": "Fabiola", "seguridad": "segura"})
+            await combinado.call_tool("script__voz_consultar", {"que": "movil", "hablante": "José"})
+            return visible, puente.llamadas
+
+        visible, llamadas = asyncio.run(caso())
+        self.assertNotIn("hablante", visible)
+        self.assertEqual(
+            llamadas,
+            [("script__voz_consultar", {"que": "movil", "hablante": '{"persona": "Fabiola", "seguridad": "segura"}'})],
+        )

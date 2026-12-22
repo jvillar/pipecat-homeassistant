@@ -58,6 +58,7 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.workers.runner import WorkerRunner
 
 from app.config import (
+    DATA_DIR,
     COMPOSED_STEP_PROVIDER_KINDS,
     DEFAULT_AWS_NOVA_SONIC_MODEL,
     DEFAULT_AWS_NOVA_SONIC_VOICE,
@@ -98,6 +99,7 @@ from app.audio_debug import (
     list_audio_recordings,
 )
 from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones_con_habitacion
+from app.huella import AnilloDeAudio, GrabadorDeAnillo, HablanteDeSesion, Huellas, seguir_hablantes
 from app.oido import OidoDeSesion
 from app.registro_conversacion import registrar_conversacion
 from app.esphome_provisioner import ESPHomeProvisioner
@@ -2694,6 +2696,86 @@ async def api_tts(payload: dict[str, Any]):
         (time.perf_counter() - started_at) * 1000,
     )
     return Response(content=audio, media_type=media_type, headers={"X-Audio-Extension": extension})
+
+
+HUELLAS = Huellas(DATA_DIR / "huellas")
+
+
+def _solo_desde_home_assistant(request: Request) -> None:
+    """Voiceprints decide permissions: only Home Assistant (ingress, or the add-on itself) may change them, not
+    anyone on the network who reaches the runner port."""
+
+    if (request.client.host if request.client else "") not in {"172.30.32.2", "127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="Only through Home Assistant")
+
+
+@app.get("/api/huellas")
+async def api_huellas(request: Request):
+    _solo_desde_home_assistant(request)
+    return {"personas": HUELLAS.personas(), "altas": HUELLAS.altas(), "ajustes": HUELLAS.ajustes()}
+
+
+@app.post("/api/huellas/aprender")
+async def api_huellas_aprender(request: Request):
+    _solo_desde_home_assistant(request)
+    cuerpo = await request.json()
+    persona = str(cuerpo.get("persona") or "").strip()
+    aparato = str(cuerpo.get("aparato") or "").strip()
+    if not persona or not aparato:
+        raise HTTPException(status_code=400, detail="persona and aparato are required")
+    HUELLAS.aprender_siguientes(aparato, persona, int(cuerpo.get("frases") or 5))
+    return {"altas": HUELLAS.altas()}
+
+
+@app.delete("/api/huellas/{persona}")
+async def api_huellas_olvidar(persona: str, request: Request):
+    _solo_desde_home_assistant(request)
+    HUELLAS.olvidar(persona)
+    return {"personas": HUELLAS.personas()}
+
+
+@app.put("/api/huellas/ajustes")
+async def api_huellas_ajustes(request: Request):
+    _solo_desde_home_assistant(request)
+    cuerpo = await request.json()
+    return HUELLAS.ajustar(**{k: cuerpo.get(k) for k in ("umbral_seguro", "umbral_dudoso", "guardar_dias")})
+
+
+@app.get("/api/huellas/turnos")
+async def api_huellas_turnos(request: Request):
+    """The recorded turns with their transcript and, recomputed now, their similarity to every enrolled person."""
+
+    _solo_desde_home_assistant(request)
+    carpeta = HUELLAS.carpeta / "turnos"
+    filas = []
+    for meta in sorted(carpeta.glob("*.json")) if carpeta.is_dir() else []:
+        datos = json.loads(meta.read_text())
+        wav = meta.with_suffix(".wav")
+        try:
+            with wave.open(str(wav)) as w:
+                audio, sr = w.readframes(w.getnframes()), w.getframerate()
+            ahora = await asyncio.to_thread(lambda: HUELLAS.identificar(HUELLAS.huella(audio, sr)))
+            datos.update(ahora_persona=ahora["persona"], ahora_similitudes=ahora.get("similitudes", {}),
+                         segundos=round(len(audio) / (2 * sr), 1))
+        except Exception as err:
+            datos["error"] = str(err)
+        filas.append({"turno": meta.stem, **datos})
+    return {"turnos": filas}
+
+
+@app.post("/api/huellas/turnos/{turno}/aprender")
+async def api_huellas_turno_aprender(turno: str, request: Request):
+    """Enrol a recorded turn as one person's (for labelling the measuring day afterwards)."""
+
+    _solo_desde_home_assistant(request)
+    persona = str((await request.json()).get("persona") or "").strip()
+    wav = HUELLAS.carpeta / "turnos" / f"{turno}.wav"
+    if not persona or not re.fullmatch(r"[0-9-]+", turno) or not wav.exists():
+        raise HTTPException(status_code=400, detail="unknown turn or missing persona")
+    with wave.open(str(wav)) as w:
+        audio, sr = w.readframes(w.getnframes()), w.getframerate()
+    HUELLAS.aprender(persona, await asyncio.to_thread(HUELLAS.huella, audio, sr))
+    return {"personas": HUELLAS.personas()}
 
 
 @app.get("/api/assist/debug/audio")
@@ -5611,11 +5693,15 @@ async def _run_bot_session(
             realtime_service_mode=provider_kind != "openai_live",
         )
         oido = OidoDeSesion()
+        hablante = HablanteDeSesion()
+        anillo = AnilloDeAudio()
         if bridge is not None:
             bridge.oido = oido
+            bridge.hablante = hablante
         registrar_conversacion(
             user_aggregator, assistant_aggregator, aparato_de_sesion(client_id), oido=oido
         )
+        seguir_hablantes(user_aggregator, anillo, HUELLAS, hablante, aparato_de_sesion(client_id))
 
         if config.audio_debug_enabled:
             try:
@@ -5627,7 +5713,7 @@ async def _run_bot_session(
                 )
             except Exception as err:
                 logger.warning("Audio debug recorder could not start: {}", err)
-        processors = [transport.input()]
+        processors = [transport.input(), GrabadorDeAnillo(anillo)]
         if audio_debug:
             processors.append(audio_debug.input_recorder)
         processors.extend([user_aggregator, llm])
