@@ -151,7 +151,7 @@ class SeguirHablantesTests(unittest.TestCase):
             ahora = time.monotonic()
             for i in range(50):
                 anillo.guardar(b"\x10\x00" * 320, 16000, cuando=ahora - 0.5 + i * 0.01)
-            await usuario.manejadores["on_user_turn_stopped"](usuario, None)
+            await usuario.manejadores["on_user_turn_stopped"](usuario, None, None)  # as pipecat: strategy, message
             resultado = json.loads(await hablante.ultimo(espera=2.0))
             if otro_turno_antes_del_texto:  # the transcript can arrive after the next turn started (21-12, «Gracias»)
                 await usuario.manejadores["on_user_turn_started"](usuario, None)

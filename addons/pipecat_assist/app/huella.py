@@ -239,7 +239,7 @@ class HablanteDeSesion:
         self._resultado = resultado
         self._listo.set()
 
-    async def ultimo(self, espera: float = 3.0) -> str:
+    async def ultimo(self, espera: float = 2.0) -> str:
         try:
             await asyncio.wait_for(self._listo.wait(), espera)
         except asyncio.TimeoutError:
@@ -269,7 +269,7 @@ def seguir_hablantes(
         hablante.turno_empieza()
 
     @usuario.event_handler("on_user_turn_stopped")
-    async def _termina(_agregador, _estrategia):
+    async def _termina(_agregador, _estrategia, _mensaje=None):
         audio, sr = anillo.recorte(estado["inicio"], time.monotonic())
         estado["grabado"] = None
         if len(audio) < sr * 2 * 0.3:  # under 0.3 s there is nothing to recognise
