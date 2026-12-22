@@ -2715,6 +2715,12 @@ async def api_huellas(request: Request):
     return {"personas": HUELLAS.personas(), "altas": HUELLAS.altas(), "ajustes": HUELLAS.ajustes()}
 
 
+@app.post("/api/huellas/comprobar")
+async def api_huellas_comprobar(request: Request):
+    _solo_desde_home_assistant(request)
+    return await asyncio.to_thread(HUELLAS.comprobar)
+
+
 @app.post("/api/huellas/aprender")
 async def api_huellas_aprender(request: Request):
     _solo_desde_home_assistant(request)

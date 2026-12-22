@@ -170,6 +170,14 @@ class Huellas:
         muestras = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
         return _normal(self._extractor(muestras, sample_rate))
 
+    def comprobar(self) -> dict:
+        """Compute the voiceprint of one second of noise: proves the model loads and runs in this process."""
+
+        ruido = (np.random.default_rng(0).normal(0, 3000, 16000)).astype(np.int16).tobytes()
+        t = time.perf_counter()
+        h = self.huella(ruido, 16000)
+        return {"dimension": int(h.shape[0]), "milisegundos": round((time.perf_counter() - t) * 1000)}
+
     def identificar(self, huella: np.ndarray) -> dict:
         h = _normal(huella)
         ajustes = self.ajustes()

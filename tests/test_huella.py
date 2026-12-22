@@ -203,3 +203,12 @@ class SeguirHablantesTests(unittest.TestCase):
         os.utime(viejo, (antiguo, antiguo))
         h.limpiar_turnos()
         self.assertFalse(viejo.exists())
+
+
+class ComprobarTests(unittest.TestCase):
+    def test_comprobar_calcula_una_huella_de_prueba_y_dice_su_tamano(self):
+        with TemporaryDirectory() as d:
+            h = Huellas(Path(d), extractor=_voz([3.0, 4.0]))
+            r = h.comprobar()
+        self.assertEqual(r["dimension"], 2)
+        self.assertIn("milisegundos", r)
