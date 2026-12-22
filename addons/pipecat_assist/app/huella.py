@@ -256,13 +256,14 @@ def seguir_hablantes(
 
     @usuario.event_handler("on_user_turn_started")
     async def _empieza(_agregador, _estrategia):
+        # the previous turn's recording stays: its transcript can arrive after this turn started
         estado["inicio"] = time.monotonic() - ADELANTO_INICIO_S
-        estado["grabado"] = None
         hablante.turno_empieza()
 
     @usuario.event_handler("on_user_turn_stopped")
     async def _termina(_agregador, _estrategia):
         audio, sr = anillo.recorte(estado["inicio"], time.monotonic())
+        estado["grabado"] = None
         if len(audio) < sr * 2 * 0.3:  # under 0.3 s there is nothing to recognise
             hablante.listo(dict(DESCONOCIDA))
             return

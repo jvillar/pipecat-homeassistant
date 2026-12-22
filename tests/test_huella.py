@@ -141,7 +141,7 @@ class SeguirHablantesTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def _turno(self, huellas, aparato="pantalla_despacho", texto="Enciende la luz."):
+    def _turno(self, huellas, aparato="pantalla_despacho", texto="Enciende la luz.", otro_turno_antes_del_texto=False):
         async def caso():
             usuario = _Agregador()
             anillo = AnilloDeAudio(segundos=30)
@@ -153,6 +153,8 @@ class SeguirHablantesTests(unittest.TestCase):
                 anillo.guardar(b"\x10\x00" * 320, 16000, cuando=ahora - 0.5 + i * 0.01)
             await usuario.manejadores["on_user_turn_stopped"](usuario, None)
             resultado = json.loads(await hablante.ultimo(espera=2.0))
+            if otro_turno_antes_del_texto:  # the transcript can arrive after the next turn started (21-12, «Gracias»)
+                await usuario.manejadores["on_user_turn_started"](usuario, None)
             await usuario.manejadores["on_user_turn_message_added"](usuario, SimpleNamespace(content=texto))
             await asyncio.sleep(0.05)
             return resultado
@@ -181,6 +183,12 @@ class SeguirHablantesTests(unittest.TestCase):
         datos = json.loads(wavs[0].with_suffix(".json").read_text())
         self.assertEqual(datos["texto"], "¿Dónde está el coche?")
         self.assertEqual(datos["aparato"], "pantalla_despacho")
+
+    def test_guarda_la_frase_aunque_su_texto_llegue_empezada_la_siguiente(self):
+        h = Huellas(self.carpeta, extractor=_voz([1.0, 0.0]))
+        h.ajustar(guardar_dias=2)
+        self._turno(h, texto="Gracias", otro_turno_antes_del_texto=True)
+        self.assertEqual(len(list((self.carpeta / "turnos").glob("*.wav"))), 1)
 
     def test_borra_las_frases_guardadas_mas_viejas_que_su_plazo(self):
         h = Huellas(self.carpeta, extractor=_voz([1.0, 0.0]))
