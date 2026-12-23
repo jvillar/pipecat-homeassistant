@@ -204,3 +204,22 @@ async def test_an_unwanted_answer_that_already_sounded_is_cut(service, monkeypat
     await service.handle_evt_input_audio_transcription_completed(_transcript("u1", "..."))
     assert len(_of(service, events.ResponseCancelEvent)) == 1
     assert service.interruptions == 1
+
+
+@pytest.mark.asyncio
+async def test_the_first_context_after_the_server_answered_asks_for_no_second_answer(service):
+    """The first transcription of a session brings the first context frame;
+    the server has already answered that turn by itself, so sending the
+    conversation again and creating a response answered it twice."""
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
+    service._api_session_ready = True
+    await service._handle_evt_speech_started(_started("u0"))
+    await service._handle_evt_speech_stopped(_stopped("u0"))
+    await service._handle_evt_response_created(_created("r0"))
+    service._response_active = False
+    context = LLMContext(messages=[{"role": "user", "content": "Cuéntame una historia."}])
+    await service._handle_context(context, None)
+    assert _of(service, events.ResponseCreateEvent) == []
+    assert _of(service, events.ConversationItemCreateEvent) == []
+    assert service._llm_needs_conversation_setup is False
