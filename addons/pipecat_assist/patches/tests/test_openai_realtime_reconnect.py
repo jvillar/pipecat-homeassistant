@@ -131,3 +131,60 @@ async def test_a_failed_reopen_is_retried_on_the_next_user_audio(service):
     await _settle()
     assert service.resets == 2
     assert len(_audio_events(service)) >= 1
+
+
+# A connection that dies without a close frame (a network cut, 23-12 at 01:47)
+# ended the receive task with an exception and nothing reopened it: every later
+# wake word hit the dead socket ("Error sending client event: no close frame").
+
+
+class _DeadSocket:
+    def __init__(self, error):
+        self.error = error
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise self.error
+
+    async def send(self, message):
+        raise self.error
+
+
+def _cut():
+    from websockets.exceptions import ConnectionClosedError
+
+    return ConnectionClosedError(None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_cut_while_receiving_reopens_on_the_next_user_audio(service):
+    service._websocket = _DeadSocket(_cut())
+    await service._receive_task_handler()
+    assert service.errors == []
+    await service._send_user_audio(_audio(6))
+    await _settle()
+    assert service.resets == 1
+    assert len(_audio_events(service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_connection_cut_while_sending_reopens_instead_of_failing(service):
+    service._websocket = _DeadSocket(_cut())
+    await service._ws_send({"type": "input_audio_buffer.append", "audio": ""})
+    assert service.errors == []
+    await service._send_user_audio(_audio(7))
+    await _settle()
+    assert service.resets == 1
+    assert len(_audio_events(service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_deliberate_disconnect_is_not_taken_for_a_cut(service):
+    service._disconnecting = True
+    service._websocket = _DeadSocket(_cut())
+    await service._receive_task_handler()
+    await service._send_user_audio(_audio(8))
+    await _settle()
+    assert service.resets == 0
