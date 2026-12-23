@@ -71,7 +71,7 @@ async def test_the_answer_to_a_turn_without_words_is_cancelled(service):
     await service._handle_evt_response_created(_created())
     await service.handle_evt_input_audio_transcription_completed(_transcript("u1", ""))
     assert len(_cancels(service)) == 1
-    assert service.interruptions == 1
+    assert service.interruptions == 0  # it had not sounded yet: its audio is dropped
 
 
 @pytest.mark.asyncio

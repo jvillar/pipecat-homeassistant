@@ -132,3 +132,75 @@ async def test_a_cut_cancels_the_reply_on_the_server(service):
 async def test_a_cut_with_no_reply_cancels_nothing(service):
     await service._handle_interruption()
     assert _of(service, events.ResponseCancelEvent) == []
+
+
+def _audio(response_id, item_id="a1"):
+    return _evt(
+        '{"type": "response.output_audio.delta", "event_id": "e", "response_id": "%s", "item_id": "%s",'
+        ' "output_index": 0, "content_index": 0, "delta": "AAAA"}' % (response_id, item_id)
+    )
+
+
+def _said(response_id, text):
+    return _evt(
+        '{"type": "response.output_audio_transcript.delta", "event_id": "e", "response_id": "%s", "item_id": "a1",'
+        ' "output_index": 0, "content_index": 0, "delta": "%s"}' % (response_id, text)
+    )
+
+
+def _done(response_id):
+    return _evt(
+        '{"type": "response.done", "event_id": "e", "response": {"id": "%s", "object": "realtime.response",'
+        ' "status": "cancelled", "status_details": null, "output": [], "usage": null}}' % response_id
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_answer_to_the_echo_leaves_the_reply_playing(service, monkeypatch):
+    """The 24-12 failure: the story was all generated, still playing, and the
+    answer to the assistant's own echo was cancelled with an interruption that
+    cut the story."""
+    pushed = []
+
+    async def push_frame(frame, *args, **kwargs):
+        pushed.append(frame)
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service, "push_frame", push_frame)
+    monkeypatch.setattr(service, "stop_ttfb_metrics", nothing)
+    monkeypatch.setattr(service, "stop_processing_metrics", nothing)
+    await service._handle_evt_speech_started(_started("u0"))
+    await service._handle_evt_speech_stopped(_stopped("u0"))
+    await service._handle_evt_response_created(_created("r0"))
+    await service._handle_evt_audio_delta(_audio("r0"))
+    await service._handle_evt_response_done(_done("r0"))
+    story = len(pushed)
+
+    await service._handle_evt_speech_started(_started("u1"))
+    await service.discard_user_turn()
+    await service._handle_evt_speech_stopped(_stopped("u1"))
+    await service._handle_evt_response_created(_created("r1"))
+    assert len(_of(service, events.ResponseCancelEvent)) == 1
+    assert service.interruptions == 0
+    await service._handle_evt_audio_delta(_audio("r1", "a2"))
+    await service._handle_evt_audio_transcript_delta(_said("r1", "hola"))
+    await service._handle_evt_response_done(_done("r1"))
+    assert len(pushed) == story
+    assert service._response_active is False
+
+
+@pytest.mark.asyncio
+async def test_an_unwanted_answer_that_already_sounded_is_cut(service, monkeypatch):
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(service, "stop_ttfb_metrics", nothing)
+    await service._handle_evt_speech_started(_started("u1"))
+    await service._handle_evt_speech_stopped(_stopped("u1"))
+    await service._handle_evt_response_created(_created("r1"))
+    await service._handle_evt_audio_delta(_audio("r1"))
+    await service.handle_evt_input_audio_transcription_completed(_transcript("u1", "..."))
+    assert len(_of(service, events.ResponseCancelEvent)) == 1
+    assert service.interruptions == 1
