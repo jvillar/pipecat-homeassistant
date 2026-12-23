@@ -73,6 +73,7 @@ class VaPipecatProtocol:
     follow_up_open_delay_ms: int = 80
     wake_open_delay_ms: int = 0
     playback_prebuffer_ms: int = 300
+    talk_over_known_voices: bool = False
     turn_id: int = 0
     active: bool = False
     stop_requested: bool = False
@@ -111,6 +112,7 @@ class VaPipecatProtocol:
                 "follow_up_open_delay_ms": self.follow_up_open_delay_ms,
                 "wake_open_delay_ms": self.wake_open_delay_ms,
                 "playback_prebuffer_ms": self.playback_prebuffer_ms,
+                "talk_over_known_voices": 1 if self.talk_over_known_voices else 0,
             }
         )
 

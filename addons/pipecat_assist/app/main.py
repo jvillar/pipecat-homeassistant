@@ -99,6 +99,7 @@ from app.audio_debug import (
     list_audio_recordings,
 )
 from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones_con_habitacion
+from app.corte import CorteConVozConocida
 from app.huella import AnilloDeAudio, GrabadorDeAnillo, HablanteDeSesion, Huellas, seguir_hablantes
 from app.oido import OidoDeSesion
 from app.registro_conversacion import registrar_conversacion
@@ -629,6 +630,7 @@ def _va_pipecat_protocol(config: RuntimeConfig) -> VaPipecatProtocol:
         follow_up_open_delay_ms=config.esphome_follow_up_open_delay_ms,
         wake_open_delay_ms=config.esphome_wake_open_delay_ms,
         playback_prebuffer_ms=config.esphome_playback_prebuffer_ms,
+        talk_over_known_voices=config.esphome_talk_over_known_voices,
     )
 
 
@@ -2916,6 +2918,7 @@ def _transport_params(config: RuntimeConfig, flow: FlowConfig, *, browser_pcm: b
             follow_up_open_delay_ms=config.esphome_follow_up_open_delay_ms,
             wake_open_delay_ms=config.esphome_wake_open_delay_ms,
             playback_prebuffer_ms=config.esphome_playback_prebuffer_ms,
+            talk_over_known_voices=config.esphome_talk_over_known_voices,
         ),
     }
 
@@ -5677,7 +5680,25 @@ async def _run_bot_session(
         )
         context_for_memory = context
         user_params = None
-        if provider_kind == "openai_live":
+        anillo = AnilloDeAudio()
+        talk_over_judged = (
+            provider_kind == "openai"
+            and is_esphome_satellite
+            and config.esphome_talk_over_known_voices
+            and hasattr(llm, "discard_user_turn")
+        )
+        if talk_over_judged:
+            from pipecat.turns.user_stop import ExternalUserTurnStopStrategy
+            from pipecat.turns.user_turn_strategies import UserTurnStrategies
+
+            llm.judge_talk_over = True
+            user_params = LLMUserAggregatorParams(
+                user_turn_strategies=UserTurnStrategies(
+                    start=[CorteConVozConocida(anillo, HUELLAS, lambda: llm, aparato_de_sesion(client_id))],
+                    stop=[ExternalUserTurnStopStrategy()],
+                )
+            )
+        elif provider_kind == "openai_live":
             from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
             user_params = LLMUserAggregatorParams(
@@ -5700,7 +5721,6 @@ async def _run_bot_session(
         )
         oido = OidoDeSesion()
         hablante = HablanteDeSesion()
-        anillo = AnilloDeAudio()
         if bridge is not None:
             bridge.oido = oido
             bridge.hablante = hablante

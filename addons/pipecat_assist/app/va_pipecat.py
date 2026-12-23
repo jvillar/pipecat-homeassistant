@@ -42,6 +42,7 @@ class VaPipecatFrameSerializer(FrameSerializer):
         follow_up_open_delay_ms: int = 80,
         wake_open_delay_ms: int = 0,
         playback_prebuffer_ms: int = 300,
+        talk_over_known_voices: bool = False,
         browser_rtvi: bool = False,
     ):
         super().__init__(
@@ -57,6 +58,7 @@ class VaPipecatFrameSerializer(FrameSerializer):
             follow_up_open_delay_ms=follow_up_open_delay_ms,
             wake_open_delay_ms=wake_open_delay_ms,
             playback_prebuffer_ms=playback_prebuffer_ms,
+            talk_over_known_voices=talk_over_known_voices,
         )
         self._reset_audio_probe()
         self.browser_rtvi = browser_rtvi
@@ -150,6 +152,7 @@ def websocket_transport_params(
     follow_up_open_delay_ms: int = 80,
     wake_open_delay_ms: int = 0,
     playback_prebuffer_ms: int = 300,
+    talk_over_known_voices: bool = False,
     browser_rtvi: bool = False,
 ) -> FastAPIWebsocketParams:
     """Build the fixed PCM transport contract used by ESPHome satellites."""
@@ -170,6 +173,7 @@ def websocket_transport_params(
             follow_up_open_delay_ms=follow_up_open_delay_ms,
             wake_open_delay_ms=wake_open_delay_ms,
             playback_prebuffer_ms=playback_prebuffer_ms,
+            talk_over_known_voices=talk_over_known_voices,
             browser_rtvi=browser_rtvi,
         ),
         fixed_audio_packet_size=OUTPUT_PACKET_BYTES,

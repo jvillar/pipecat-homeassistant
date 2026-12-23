@@ -1,0 +1,107 @@
+--- a/pipecat/services/openai/realtime/llm.py	2026-12-23 19:45:29
++++ b/pipecat/services/openai/realtime/llm.py	2026-12-23 23:32:42
+@@ -369,6 +369,20 @@
+         self._reopen_task = None
+         self._held_audio: list[InputAudioRawFrame] = []
+ 
++        # Unwanted user turns get no answer and leave no words behind: a turn
++        # with no words (a noise, the tail of the bot's own voice; with nothing
++        # new the model repeats itself), and a turn the app discards (talk over
++        # the reply from a voice it does not know).
++        self._last_user_item = None
++        self._answering_item = None
++        self._speech_item = None
++        self._discarded_items: set[str] = set()
++        self._items_to_delete: set[str] = set()
++        self._cancel_sent = False
++        # When True the app judges talk over the reply: speech no longer
++        # truncates the reply by itself, a cut comes as an interruption.
++        self.judge_talk_over = False
++
+         self._current_assistant_response = None
+         self._current_audio_response = None
+ 
+@@ -595,6 +609,9 @@
+             # detection fired this interruption; replay it so it isn't lost.
+             await self._replay_user_audio_preroll()
+             await self.send_client_event(events.ResponseCancelEvent())
++        elif self.judge_talk_over:
++            # The server does not cut replies (interrupt_response off): a cut decided here must.
++            await self._cancel_response()
+         await self._truncate_current_audio_response()
+         await self.stop_all_metrics()
+         # Whatever the interrupted response was going to say is moot, and so is
+@@ -1097,6 +1114,13 @@
+             evt: The transcription completed event.
+         """
+         await self._call_event_handler("on_conversation_item_updated", evt.item_id, None)
++
++        if self._is_wordless(evt.transcript):
++            logger.info(f"{self}: user turn {evt.item_id} had no words")
++            await self._reject_user_item(evt.item_id)
++        if evt.item_id in self._items_to_delete:
++            self._items_to_delete.discard(evt.item_id)
++            await self.send_client_event(events.ConversationItemDeleteEvent(item_id=evt.item_id))
+ 
+         await self.push_frame(
+             # no way to get a language code?
+@@ -1115,7 +1139,39 @@
+         """Note the response, which takes in everything delivered before it."""
+         self._response_active = True
+         self._results_awaiting_response = False
++        self._cancel_sent = False
++        self._answering_item, self._last_user_item = self._last_user_item, None
++        if self._answering_item in self._discarded_items:
++            await self._cancel_unwanted_answer()
+ 
++    def _is_wordless(self, transcript) -> bool:
++        return not any(ch.isalnum() for ch in (transcript or ""))
++
++    async def _cancel_response(self):
++        if self._response_active and not self._cancel_sent:
++            self._cancel_sent = True
++            await self.send_client_event(events.ResponseCancelEvent())
++
++    async def _cancel_unwanted_answer(self):
++        logger.info(f"{self}: unwanted user turn; cancelling its answer")
++        self._discarded_items.discard(self._answering_item)
++        self._answering_item = None
++        await self._cancel_response()
++        await self.broadcast_interruption()
++
++    async def _reject_user_item(self, item_id):
++        self._items_to_delete.add(item_id)
++        if self._response_active and item_id == self._answering_item:
++            await self._cancel_unwanted_answer()
++        else:
++            self._discarded_items.add(item_id)
++
++    async def discard_user_turn(self):
++        """Give the user turn being heard no answer, and delete its words."""
++        if self._speech_item is not None:
++            logger.info(f"{self}: discarding user turn {self._speech_item}")
++            await self._reject_user_item(self._speech_item)
++
+     @traced_openai_realtime(operation="llm_response")
+     async def _handle_evt_response_done(self, evt):
+         # todo: figure out whether there's anything we need to do for "cancelled" events
+@@ -1245,14 +1301,17 @@
+         # Note: this event is not received when turn detection is disabled,
+         # which is good: in that case, local turn detection is responsible for
+         # this work.
+-        self._response_create_owed = False
+-        await self._truncate_current_audio_response()
++        self._speech_item = getattr(evt, "item_id", None)
++        if not self.judge_talk_over:
++            self._response_create_owed = False
++            await self._truncate_current_audio_response()
+         await self.broadcast_frame(ProposedUserStartedSpeakingFrame)
+ 
+     async def _handle_evt_speech_stopped(self, evt):
+         # Note: this event is not received when turn detection is disabled,
+         # which is good: in that case, local turn detection is responsible for
+         # this work.
++        self._last_user_item = getattr(evt, "item_id", None)
+         await self.start_ttfb_metrics()
+         await self.start_processing_metrics()
+         await self.broadcast_frame(ProposedUserStoppedSpeakingFrame)

@@ -592,6 +592,8 @@ class RuntimeConfig(BaseModel):
     esphome_follow_up_open_delay_ms: int = Field(default=80, ge=0, le=5000)
     esphome_wake_open_delay_ms: int = Field(default=0, ge=0, le=5000)
     esphome_playback_prebuffer_ms: int = Field(default=300, ge=0, le=2000)
+    # Talk over the reply cuts it only with an enrolled voice (screen mic open while it speaks).
+    esphome_talk_over_known_voices: bool = False
     esp32_mode: bool = False
     enable_default_ice_servers: bool = False
     audio_debug_enabled: bool = False
@@ -808,6 +810,7 @@ def default_config_from_environment() -> RuntimeConfig:
         esphome_playback_prebuffer_ms=max(
             0, min(2000, _env_int("ESPHOME_PLAYBACK_PREBUFFER_MS", 300))
         ),
+        esphome_talk_over_known_voices=_env_bool("ESPHOME_TALK_OVER_KNOWN_VOICES", False),
         esp32_mode=_env_bool("ESP32_MODE", False),
         audio_debug_enabled=_env_bool("AUDIO_DEBUG_ENABLED", False),
         audio_debug_keep_sessions=min(100, max(1, _env_int("AUDIO_DEBUG_KEEP_SESSIONS", 10))),
