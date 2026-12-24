@@ -223,3 +223,33 @@ async def test_the_first_context_after_the_server_answered_asks_for_no_second_an
     assert _of(service, events.ResponseCreateEvent) == []
     assert _of(service, events.ConversationItemCreateEvent) == []
     assert service._llm_needs_conversation_setup is False
+
+
+@pytest.mark.asyncio
+async def test_a_first_context_that_brings_a_tool_result_gets_its_answer(service):
+    """A pipeline whose first turn calls a tool gets its first context frame
+    only when the result arrives (24-12 at 05:01: «apaga la luz del despacho»
+    after a long idle). Skipping it as an already-answered turn left the
+    result unanswered until the next words, 74 s later."""
+    from pipecat.frames.frames import FunctionCallResultFrame
+    from pipecat.processors.aggregators.llm_context import LLMContext
+    from pipecat.processors.frame_processor import FrameDirection
+
+    service._api_session_ready = True
+    await service._handle_evt_speech_started(_started("u0"))
+    await service._handle_evt_speech_stopped(_stopped("u0"))
+    await service._handle_evt_response_created(_created("r0"))
+    service._open_function_calls.add("call_1")
+    service._response_active = False
+    await service._handle_function_call_result(
+        FunctionCallResultFrame(
+            function_name="voz_luces_habitacion",
+            tool_call_id="call_1",
+            arguments={},
+            result={"decir": "Luz del despacho apagada."},
+            run_llm=True,
+        )
+    )
+    await service._handle_context(LLMContext(), FrameDirection.UPSTREAM)
+    assert len(_of(service, events.ResponseCreateEvent)) == 1
+    assert service._llm_needs_conversation_setup is False

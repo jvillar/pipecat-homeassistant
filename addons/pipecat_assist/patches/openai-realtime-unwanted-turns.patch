@@ -36,7 +36,7 @@
          await self._truncate_current_audio_response()
          await self.stop_all_metrics()
          # Whatever the interrupted response was going to say is moot, and so is
-@@ -741,6 +763,11 @@
+@@ -741,6 +763,15 @@
              # Initialize our bookkeeping of already-completed tool calls in
              # the context
              await self._process_completed_function_calls(send_new_results=False)
@@ -44,11 +44,15 @@
 +                # Server turn detection has already heard and answered the turn
 +                # this context records; sending it again would answer it twice.
 +                self._llm_needs_conversation_setup = False
++                if direction == FrameDirection.UPSTREAM and self._results_awaiting_response:
++                    # This first context brings a tool result for that answer,
++                    # which the server holds already: only the response is owed.
++                    await self._create_response()
 +                return
              # Run the LLM at next opportunity
              await self._create_response()
          else:
-@@ -1009,6 +1036,10 @@
+@@ -1009,6 +1040,10 @@
          # note: ttfb is faster by 1/2 RTT than ttfb as measured for other services, since we're getting
          # this event from the server
          await self.stop_ttfb_metrics()
@@ -59,7 +63,7 @@
  
          if not self._current_audio_response:
              # First delta of a new assistant turn.
-@@ -1097,6 +1128,13 @@
+@@ -1097,6 +1132,13 @@
              evt: The transcription completed event.
          """
          await self._call_event_handler("on_conversation_item_updated", evt.item_id, None)
@@ -73,7 +77,7 @@
  
          await self.push_frame(
              # no way to get a language code?
-@@ -1115,10 +1153,49 @@
+@@ -1115,10 +1157,49 @@
          """Note the response, which takes in everything delivered before it."""
          self._response_active = True
          self._results_awaiting_response = False
@@ -123,7 +127,7 @@
          # usage metrics
          usage = evt.response.usage
          if usage is not None:
-@@ -1137,6 +1214,17 @@
+@@ -1137,6 +1218,17 @@
              )
              await self.start_llm_usage_metrics(tokens)
          await self.stop_processing_metrics()
@@ -141,7 +145,7 @@
          # Push TTSStoppedFrame here (rather than on each per-item
          # response.output_audio.done) so that a response containing multiple
          # output items still emits exactly one bracketing TTSStartedFrame /
-@@ -1176,6 +1264,8 @@
+@@ -1176,6 +1268,8 @@
      async def _handle_evt_audio_transcript_delta(self, evt):
          # We receive audio transcript deltas (as opposed to text deltas) when
          # the output modality is "audio" (the default)
@@ -150,7 +154,7 @@
          if evt.delta:
              await self._push_output_transcript_text_frames(evt.delta)
  
-@@ -1245,14 +1335,18 @@
+@@ -1245,14 +1339,18 @@
          # Note: this event is not received when turn detection is disabled,
          # which is good: in that case, local turn detection is responsible for
          # this work.

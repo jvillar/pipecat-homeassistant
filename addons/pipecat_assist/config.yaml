@@ -1,5 +1,5 @@
 name: Pipecat Assist (GPT-Live reopen fix)
-version: "0.2.7-jv19"
+version: "0.2.7-jv20"
 slug: pipecat_assist
 description: Realtime Pipecat assistant for Home Assistant with MCP device control and ESP32 satellite support.
 url: https://github.com/jvillar/pipecat-homeassistant
