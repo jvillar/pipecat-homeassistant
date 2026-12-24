@@ -1,9 +1,10 @@
 --- a/pipecat/services/openai/realtime/llm.py	2026-12-24 00:42:28
-+++ b/pipecat/services/openai/realtime/llm.py	2026-12-24 00:50:23
-@@ -369,6 +369,25 @@
++++ b/pipecat/services/openai/realtime/llm.py	2026-12-24 01:02:01
+@@ -368,6 +368,25 @@
+         self._session_lost = False
          self._reopen_task = None
          self._held_audio: list[InputAudioRawFrame] = []
- 
++
 +        # Unwanted user turns get no answer and leave no words behind: a turn
 +        # with no words (a noise, the tail of the bot's own voice; with nothing
 +        # new the model repeats itself), and a turn the app discards (talk over
@@ -22,10 +23,9 @@
 +        # When True the app judges talk over the reply: speech no longer
 +        # truncates the reply by itself, a cut comes as an interruption.
 +        self.judge_talk_over = False
-+
+ 
          self._current_assistant_response = None
          self._current_audio_response = None
- 
 @@ -595,6 +614,9 @@
              # detection fired this interruption; replay it so it isn't lost.
              await self._replay_user_audio_preroll()
@@ -48,32 +48,32 @@
              # Run the LLM at next opportunity
              await self._create_response()
          else:
-@@ -1010,6 +1037,10 @@
+@@ -1009,6 +1036,10 @@
+         # note: ttfb is faster by 1/2 RTT than ttfb as measured for other services, since we're getting
          # this event from the server
          await self.stop_ttfb_metrics()
- 
++
 +        if evt.response_id in self._unwanted_responses:
 +            return
 +        self._responses_with_audio.add(evt.response_id)
-+
+ 
          if not self._current_audio_response:
              # First delta of a new assistant turn.
-             self._current_audio_response = CurrentAudioResponse(
-@@ -1098,6 +1129,13 @@
+@@ -1097,6 +1128,13 @@
+             evt: The transcription completed event.
          """
          await self._call_event_handler("on_conversation_item_updated", evt.item_id, None)
- 
++
 +        if self._is_wordless(evt.transcript):
 +            logger.info(f"{self}: user turn {evt.item_id} had no words")
 +            await self._reject_user_item(evt.item_id)
 +        if evt.item_id in self._items_to_delete:
 +            self._items_to_delete.discard(evt.item_id)
 +            await self.send_client_event(events.ConversationItemDeleteEvent(item_id=evt.item_id))
-+
+ 
          await self.push_frame(
              # no way to get a language code?
-             TranscriptionFrame(evt.transcript, "", time_now_iso8601(), result=evt),
-@@ -1115,7 +1153,44 @@
+@@ -1115,10 +1153,49 @@
          """Note the response, which takes in everything delivered before it."""
          self._response_active = True
          self._results_awaiting_response = False
@@ -82,7 +82,7 @@
 +        self._answering_item, self._last_user_item = self._last_user_item, None
 +        if self._answering_item in self._discarded_items:
 +            await self._cancel_unwanted_answer()
- 
++
 +    def _is_wordless(self, transcript) -> bool:
 +        return not any(ch.isalnum() for ch in (transcript or ""))
 +
@@ -114,11 +114,16 @@
 +        if self._speech_item is not None:
 +            logger.info(f"{self}: discarding user turn {self._speech_item}")
 +            await self._reject_user_item(self._speech_item)
-+
+ 
      @traced_openai_realtime(operation="llm_response")
      async def _handle_evt_response_done(self, evt):
          # todo: figure out whether there's anything we need to do for "cancelled" events
-@@ -1137,6 +1212,17 @@
++        if evt.response.status != "completed":
++            logger.info(f"{self}: response {evt.response.id} ended {evt.response.status}: {evt.response.status_details}")
+         # usage metrics
+         usage = evt.response.usage
+         if usage is not None:
+@@ -1137,6 +1214,17 @@
              )
              await self.start_llm_usage_metrics(tokens)
          await self.stop_processing_metrics()
@@ -136,7 +141,7 @@
          # Push TTSStoppedFrame here (rather than on each per-item
          # response.output_audio.done) so that a response containing multiple
          # output items still emits exactly one bracketing TTSStartedFrame /
-@@ -1176,6 +1262,8 @@
+@@ -1176,6 +1264,8 @@
      async def _handle_evt_audio_transcript_delta(self, evt):
          # We receive audio transcript deltas (as opposed to text deltas) when
          # the output modality is "audio" (the default)
@@ -145,13 +150,14 @@
          if evt.delta:
              await self._push_output_transcript_text_frames(evt.delta)
  
-@@ -1245,14 +1333,17 @@
+@@ -1245,14 +1335,18 @@
          # Note: this event is not received when turn detection is disabled,
          # which is good: in that case, local turn detection is responsible for
          # this work.
 -        self._response_create_owed = False
 -        await self._truncate_current_audio_response()
 +        self._speech_item = getattr(evt, "item_id", None)
++        logger.debug(f"{self}: server heard speech start ({self._speech_item})")
 +        if not self.judge_talk_over:
 +            self._response_create_owed = False
 +            await self._truncate_current_audio_response()
