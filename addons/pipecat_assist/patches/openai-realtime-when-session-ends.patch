@@ -1,0 +1,260 @@
+A user turn the ending session left unanswered is repeated to the next one.
+
+A session ends after 60 minutes, or when the connection is cut. If that happens
+between the end of a request and the start of its answer, the satellite has
+already closed the microphone: nothing reopened the session and nobody answered.
+The turn's audio is kept until its answer begins and said again, once, to a new
+session. A session older than 55 minutes is also renewed when somebody starts
+talking after a pause.
+
+--- a/pipecat/services/openai/realtime/llm.py
++++ b/pipecat/services/openai/realtime/llm.py
+@@ -368,6 +368,22 @@
+         self._session_lost = False
+         self._reopen_task = None
+         self._held_audio: list[InputAudioRawFrame] = []
++        # What the user said is kept until its answer begins: if the session ends
++        # in between, it is said again to the new session (once, and only while
++        # it is recent). The server's speech events and transcript of that
++        # repetition stay in here: outside, the turn has already happened.
++        self._turn_audio: list[InputAudioRawFrame] = []
++        self._turn_starts = 0
++        self._turn_stops = 0
++        self._turn_heard_at = 0.0
++        self._turn_transcribed = False
++        self._turn_repeated = False
++        self._starts_to_hide = 0
++        self._stops_to_hide = 0
++        self._hide_transcript = False
++        # A session close to its limit is renewed before a conversation starts.
++        self._session_started_at = None
++        self._last_user_audio_at = None
+ 
+         # Unwanted user turns get no answer and leave no words behind: a turn
+         # with no words (a noise, the tail of the bot's own voice; with nothing
+@@ -969,6 +985,7 @@
+         logger.warning(f"{self}: connection to the server lost ({error}); reopening on next user audio")
+         self._api_session_ready = False
+         self._session_lost = True
++        self._repeat_unanswered_turn()
+ 
+     async def _receive_events(self):
+         async for message in self._websocket:
+@@ -1028,6 +1045,8 @@
+ 
+     async def _handle_evt_session_updated(self, evt):
+         # If this is our first context frame, run the LLM
++        if not self._api_session_ready:
++            self._session_started_at = time.monotonic()
+         self._api_session_ready = True
+         if self._held_audio:
+             await self._flush_held_audio()
+@@ -1043,6 +1062,7 @@
+ 
+         if evt.response_id in self._unwanted_responses:
+             return
++        self._turn_answered()
+         self._responses_with_audio.add(evt.response_id)
+ 
+         if not self._current_audio_response:
+@@ -1140,6 +1160,10 @@
+             self._items_to_delete.discard(evt.item_id)
+             await self.send_client_event(events.ConversationItemDeleteEvent(item_id=evt.item_id))
+ 
++        self._turn_transcribed = True
++        if self._hide_transcript:
++            self._hide_transcript = False
++            return
+         await self.push_frame(
+             # no way to get a language code?
+             TranscriptionFrame(evt.transcript, "", time_now_iso8601(), result=evt),
+@@ -1183,6 +1207,7 @@
+             await self.broadcast_interruption()
+ 
+     async def _reject_user_item(self, item_id):
++        self._turn_answered()
+         self._items_to_delete.add(item_id)
+         if self._response_active and item_id == self._answering_item:
+             await self._cancel_unwanted_answer()
+@@ -1298,6 +1323,8 @@
+         Args:
+             evt: The response.function_call_arguments.done event.
+         """
++        # From here on the order is being carried out: it must not be repeated.
++        self._turn_answered()
+         # Process the function call immediately when arguments are complete
+         # This is needed because function calls might not trigger response.done
+         try:
+@@ -1341,6 +1368,16 @@
+         # this work.
+         self._speech_item = getattr(evt, "item_id", None)
+         logger.debug(f"{self}: server heard speech start ({self._speech_item})")
++        if self._turn_starts and self._turn_over() and time.monotonic() - self._turn_heard_at > 10:
++            # The turn before this one got no answer and is old: it is not part of this one.
++            recent = self._turn_audio[:]
++            self._turn_answered()
++            self._turn_audio = recent
++            self._trim_turn_audio(2.0)
++        self._turn_starts += 1
++        if self._starts_to_hide:
++            self._starts_to_hide -= 1
++            return
+         if not self.judge_talk_over:
+             self._response_create_owed = False
+             await self._truncate_current_audio_response()
+@@ -1351,8 +1388,13 @@
+         # which is good: in that case, local turn detection is responsible for
+         # this work.
+         self._last_user_item = getattr(evt, "item_id", None)
++        self._turn_stops += 1
++        self._turn_heard_at = time.monotonic()
+         await self.start_ttfb_metrics()
+         await self.start_processing_metrics()
++        if self._stops_to_hide:
++            self._stops_to_hide -= 1
++            return
+         await self.broadcast_frame(ProposedUserStoppedSpeakingFrame)
+ 
+     async def _maybe_handle_evt_retrieve_conversation_item_error(self, evt: events.ErrorEvent):
+@@ -1384,8 +1426,66 @@
+         logger.info(f"{self}: session expired on the server; reopening on next user audio")
+         self._api_session_ready = False
+         self._session_lost = True
++        self._repeat_unanswered_turn()
+         return True
+ 
++    def _keep_turn_audio(self, frame: InputAudioRawFrame):
++        self._turn_audio.append(frame)
++        # The server reports a start late: the seconds before it are kept too.
++        self._trim_turn_audio(60.0 if self._turn_starts else 2.0)
++
++    def _trim_turn_audio(self, limit: float):
++        def seconds(f):
++            return len(f.audio) / (2 * f.num_channels * f.sample_rate)
++
++        total = sum(seconds(f) for f in self._turn_audio)
++        while len(self._turn_audio) > 1 and total > limit:
++            total -= seconds(self._turn_audio.pop(0))
++
++    def _turn_over(self) -> bool:
++        return self._turn_stops >= self._turn_starts
++
++    def _turn_answered(self):
++        self._turn_audio.clear()
++        self._turn_starts = self._turn_stops = 0
++        self._starts_to_hide = self._stops_to_hide = 0
++        self._turn_transcribed = self._turn_repeated = self._hide_transcript = False
++
++    def _repeat_unanswered_turn(self):
++        """Say the turn the lost session left unanswered again, to a new one."""
++        if self._reopen_task is not None or not self._turn_starts:
++            return
++        over = self._turn_over()
++        if self._turn_repeated or (over and time.monotonic() - self._turn_heard_at > 10):
++            self._turn_answered()
++            return
++        logger.info(f"{self}: the session ended with a user turn unanswered; repeating it")
++        audio, starts, stops = list(self._turn_audio), self._turn_starts, self._turn_stops
++        transcribed = self._turn_transcribed
++        self._turn_answered()
++        if over and audio:
++            # The satellite may have closed the microphone: silence ends the turn.
++            last = audio[-1]
++            audio.append(
++                InputAudioRawFrame(
++                    audio=bytes(2 * last.num_channels * last.sample_rate * 4),
++                    sample_rate=last.sample_rate,
++                    num_channels=last.num_channels,
++                )
++            )
++        self._turn_repeated = True
++        self._starts_to_hide, self._stops_to_hide = starts, stops
++        self._hide_transcript = transcribed
++        self._held_audio = audio + self._held_audio
++        self._start_reopening()
++
++    def _start_reopening(self):
++        if self._reopen_task is None:
++            self._session_lost = False
++            self._reopen_task = self.create_task(
++                self._reopen_lost_session(), f"{self}::reopen_lost_session"
++            )
++
+     async def _reopen_lost_session(self):
+         # Not reset_conversation(): it assumes an LLM context, and a voice
+         # satellite pipeline may never have set one.
+@@ -1398,9 +1498,11 @@
+             if not self._websocket:
+                 # _connect already reported why; try again on the next user audio
+                 self._held_audio.clear()
++                self._turn_answered()
+                 self._session_lost = True
+         except Exception as e:
+             self._held_audio.clear()
++            self._turn_answered()
+             self._session_lost = True
+             await self.push_error(error_msg=f"Error reopening the session: {e!r}", exception=e)
+         finally:
+@@ -1408,6 +1510,7 @@
+ 
+     async def _flush_held_audio(self):
+         held, self._held_audio = self._held_audio, []
++        self._last_user_audio_at = time.monotonic()
+         for frame in held:
+             await self._send_user_audio(frame)
+ 
+@@ -1439,6 +1542,8 @@
+     async def _create_response(self):
+         if not self._api_session_ready:
+             self._run_llm_when_api_session_ready = True
++            if self._session_lost:
++                self._start_reopening()
+             return
+ 
+         if self._open_function_calls:
+@@ -1571,18 +1676,38 @@
+             self._user_audio_preroll_secs = (
+                 frame.vad_params.start_secs + AUTOSIZED_USER_AUDIO_PREROLL_MARGIN_SECS
+             )
++
++    def _renew_old_session(self):
++        """Leave a session that would expire during the conversation that starts now."""
++        now = time.monotonic()
++        silence = now - self._last_user_audio_at if self._last_user_audio_at is not None else 0.0
++        quiet = silence > 60
++        self._last_user_audio_at = now
++        if silence > 2 and self._turn_over():
++            # The microphone was closed: what came before belongs to another turn.
++            self._turn_answered()
++        if (
++            quiet
++            and self._api_session_ready
++            and self._session_started_at is not None
++            and now - self._session_started_at > 55 * 60
++            and not self._response_active
++            and not self._open_function_calls
++        ):
++            logger.info(f"{self}: session about to expire; renewing it")
++            self._turn_answered()
++            self._api_session_ready = False
++            self._session_lost = True
+ 
+     async def _send_user_audio(self, frame: InputAudioRawFrame):
++        self._renew_old_session()
+         if not self._api_session_ready and (self._session_lost or self._reopen_task):
+             self._held_audio.append(frame)
+-            # about 10 s at 20 ms per frame; older audio is not worth replaying
+-            del self._held_audio[:-500]
+-            if self._reopen_task is None:
+-                self._session_lost = False
+-                self._reopen_task = self.create_task(
+-                    self._reopen_lost_session(), f"{self}::reopen_lost_session"
+-                )
++            # about 60 s at 20 ms per frame, a whole repeated turn included
++            del self._held_audio[:-3000]
++            self._start_reopening()
+             return
++        self._keep_turn_audio(frame)
+         # The session's input format is PCM at a fixed 24 kHz.
+         audio = frame.audio
+         if frame.sample_rate != OPENAI_SAMPLE_RATE:

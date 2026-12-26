@@ -188,3 +188,239 @@ async def test_a_deliberate_disconnect_is_not_taken_for_a_cut(service):
     await service._send_user_audio(_audio(8))
     await _settle()
     assert service.resets == 0
+
+
+# A session that ends between a request and its answer took the request with it: on 25-12 "turn off the lights"
+# ended at 23:36:59.2 and the session expired at 23:37:00.3. The satellite had stopped sending audio, so nothing
+# reopened the session and nobody answered.
+
+
+def _speech(kind, item="item_1"):
+    return type("Evt", (), {"type": kind, "item_id": item, "audio_end_ms": 0, "audio_start_ms": 0})()
+
+
+@pytest.fixture
+def turns(service, monkeypatch):
+    service.broadcasts = []
+    service.pushed = []
+
+    async def broadcast_frame(frame_cls, **kwargs):
+        service.broadcasts.append(frame_cls.__name__)
+
+    async def push_frame(frame, direction=None):
+        service.pushed.append(frame)
+
+    async def nothing(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(service, "broadcast_frame", broadcast_frame)
+    monkeypatch.setattr(service, "push_frame", push_frame)
+    for name in ("start_ttfb_metrics", "stop_ttfb_metrics", "start_processing_metrics",
+                 "_truncate_current_audio_response", "_call_event_handler", "run_function_calls"):
+        monkeypatch.setattr(service, name, nothing)
+    return service
+
+
+async def _say(svc, *values):
+    await svc._send_user_audio(_audio(values[0]))
+    await svc._handle_evt_speech_started(_speech("started"))
+    for v in values[1:]:
+        await svc._send_user_audio(_audio(v))
+
+
+def _first_bytes(svc):
+    import base64
+
+    return [base64.b64decode(e.audio)[0] for e in _audio_events(svc)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_answer_is_repeated_when_the_session_expires(turns):
+    await _say(turns, 1, 2, 3)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns.sent.clear()
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert turns.resets == 1
+    # the whole request, then silence so that the server hears it end
+    assert _first_bytes(turns) == [1, 2, 3, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_answer_is_repeated_when_the_connection_is_cut(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns.sent.clear()
+    turns._mark_connection_lost(_cut())
+    await _settle()
+    assert _first_bytes(turns) == [1, 2, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_request_cut_half_way_keeps_its_beginning(turns):
+    await _say(turns, 1, 2)
+    turns.sent.clear()
+    await turns._handle_session_expired(_expired())
+    await turns._send_user_audio(_audio(3))
+    await _settle()
+    assert turns.resets == 1
+    assert _first_bytes(turns) == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_the_repeated_request_is_not_announced_or_written_twice(turns):
+    from pipecat.frames.frames import TranscriptionFrame
+
+    def heard():
+        return type("Evt", (), {"item_id": "item_1", "transcript": "Apaga las luces."})()
+
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    await turns.handle_evt_input_audio_transcription_completed(heard())
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    await turns._handle_evt_speech_started(_speech("started", "item_2"))
+    await turns._handle_evt_speech_stopped(_speech("stopped", "item_2"))
+    await turns.handle_evt_input_audio_transcription_completed(heard())
+    assert turns.broadcasts == ["ProposedUserStartedSpeakingFrame", "ProposedUserStoppedSpeakingFrame"]
+    assert len([f for f in turns.pushed if isinstance(f, TranscriptionFrame)]) == 1
+    # the next request is a normal one again
+    await turns._handle_evt_speech_started(_speech("started", "item_3"))
+    assert len(turns.broadcasts) == 3
+
+
+@pytest.mark.asyncio
+async def test_an_order_already_carried_out_is_not_repeated(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns._pending_function_calls["c1"] = type("Item", (), {"name": "voz_luces_habitacion"})()
+    await turns._handle_evt_function_call_arguments_done(
+        type("Evt", (), {"arguments": "{}", "call_id": "c1"})()
+    )
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert turns.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_an_answered_request_is_not_repeated(turns):
+    import base64
+
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    await turns._handle_evt_audio_delta(
+        type("Evt", (), {"response_id": "r1", "item_id": "a1", "content_index": 0,
+                         "delta": base64.b64encode(b"\0" * 480).decode()})()
+    )
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert turns.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_an_old_request_is_not_repeated(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns._turn_heard_at -= 60
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert turns.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_repeated_only_once(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    await turns._handle_evt_speech_started(_speech("started"))
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert turns.resets == 1
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_reopening_fails_is_not_answered_later(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns.connect_fails = 1
+    turns.sent.clear()
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    await turns._send_user_audio(_audio(9))
+    await _settle()
+    assert _first_bytes(turns) == [9]
+
+
+@pytest.mark.asyncio
+async def test_a_session_about_to_expire_is_renewed_when_somebody_starts_talking(turns):
+    await turns._send_user_audio(_audio(1))
+    turns._session_started_at = turns._last_user_audio_at - 56 * 60
+    await turns._send_user_audio(_audio(2))
+    assert turns.resets == 0  # in the middle of a conversation it is left alone
+    turns._last_user_audio_at -= 61
+    await turns._send_user_audio(_audio(3))
+    await _settle()
+    assert turns.resets == 1
+    assert _first_bytes(turns) == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_finds_the_session_gone_still_gets_its_answer(turns):
+    await turns._handle_session_expired(_expired())
+    asked = []
+
+    async def create_response():
+        asked.append(turns._api_session_ready)
+
+    await turns._create_response()
+    turns._create_response = create_response
+    await _settle()
+    assert turns.resets == 1
+    assert asked == [True]
+
+
+@pytest.mark.asyncio
+async def test_an_old_unanswered_request_is_not_mixed_with_the_next_one(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns._last_user_audio_at -= 300
+    turns._turn_heard_at -= 300
+    await _say(turns, 3, 4)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns.sent.clear()
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert _first_bytes(turns) == [3, 4, 0]
+
+
+@pytest.mark.asyncio
+async def test_with_the_microphone_open_an_old_unanswered_request_is_not_mixed_either(turns):
+    def second(value):
+        return InputAudioRawFrame(audio=bytes([value]) * 48000, sample_rate=24000, num_channels=1)
+
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    for _ in range(12):
+        await turns._send_user_audio(second(7))
+    turns._turn_heard_at -= 12
+    await turns._handle_evt_speech_started(_speech("started"))
+    await turns._send_user_audio(second(4))
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    turns.sent.clear()
+    await turns._handle_session_expired(_expired())
+    await _settle()
+    assert _first_bytes(turns) == [7, 7, 4, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_reopening_still_hides_the_repetition(turns):
+    await _say(turns, 1, 2)
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    await turns._handle_session_expired(_expired())
+    turns._last_user_audio_at -= 5
+    await _settle()
+    await turns._handle_evt_speech_started(_speech("started"))
+    await turns._handle_evt_speech_stopped(_speech("stopped"))
+    assert len(turns.broadcasts) == 2
