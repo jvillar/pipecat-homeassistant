@@ -30,7 +30,7 @@ PLANTILLA_APARATOS = """
 {%- for s in states.sensor if s.entity_id.endswith('_estado_de_la_voz') -%}
 {%- set id = s.entity_id[7:-17] -%}
 {%- set ns.l = ns.l + [{
-  'id': id, 'fase': s.state, 'area': area_name(s.entity_id),
+  'id': id, 'fase': s.state, 'area': area_name(s.entity_id) or device_attr(s.entity_id, 'name'),
   'habitacion': states('select.' ~ id ~ '_habitacion_por_defecto'),
   'wifi': states('sensor.' ~ id ~ '_senal_wi_fi') | int(none),
   'volumen': states('number.' ~ id ~ '_volumen') | int(none)}] -%}
