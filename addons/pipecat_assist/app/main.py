@@ -102,7 +102,10 @@ from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones
 from app.corte import CorteConVozConocida
 from app.huella import AnilloDeAudio, GrabadorDeAnillo, HablanteDeSesion, Huellas, seguir_hablantes
 from app.oido import OidoDeSesion
-from app.registro_conversacion import registrar_conversacion
+from app.registro_conversacion import Vigia, registrar_conversacion
+from app.cuaderno import Apuntes, Cuaderno
+from app.panel import PLANTILLA_APARATOS, leer_opciones, rutas as rutas_del_panel
+from app.puerta import Puerta, Usuarios, leer_usuarios
 from app.esphome_provisioner import ESPHomeProvisioner
 from app.mcp_bridge import (
     CombinedMCPBridge,
@@ -2701,6 +2704,36 @@ async def api_tts(payload: dict[str, Any]):
 
 
 HUELLAS = Huellas(DATA_DIR / "huellas")
+
+OPCIONES = leer_opciones()
+CUADERNO = Cuaderno(
+    DATA_DIR / "panel",
+    dias_audio=int(OPCIONES.get("panel_audio_days", 7)),
+    dias_texto=int(OPCIONES.get("panel_text_days", 90)),
+)
+
+
+async def _aparatos_de_ha() -> list[dict[str, Any]]:
+    async with httpx.AsyncClient(
+        base_url=f"{SUPERVISOR_URL}/core/api",
+        headers={"Authorization": f"Bearer {os.getenv('SUPERVISOR_TOKEN', '')}"},
+        timeout=5.0,
+    ) as cliente:
+        respuesta = await cliente.post("/template", json={"template": PLANTILLA_APARATOS})
+        respuesta.raise_for_status()
+        return respuesta.json()
+
+
+app.include_router(rutas_del_panel(CUADERNO, _aparatos_de_ha))
+app.add_middleware(
+    Puerta,
+    usuarios=Usuarios(
+        lambda: leer_usuarios(
+            SUPERVISOR_URL.replace("http", "ws", 1) + "/core/websocket", os.getenv("SUPERVISOR_TOKEN", "")
+        )
+    ),
+    invitados=lambda: OPCIONES.get("panel_users") or [],
+)
 
 
 def _solo_desde_home_assistant(request: Request) -> None:
@@ -5584,6 +5617,7 @@ async def _run_bot_session(
     flow = _flow_with_mcp_context(flow, bridge)
     context_for_memory = None
     audio_debug = None
+    apuntes: Apuntes | None = None
 
     if runtime_mode == "s2s":
         if provider_kind not in S2S_PROVIDER_KINDS:
@@ -5724,10 +5758,21 @@ async def _run_bot_session(
         if bridge is not None:
             bridge.oido = oido
             bridge.hablante = hablante
+        if is_esphome_satellite:
+            apuntes = Apuntes(CUADERNO, aparato_de_sesion(client_id))
+            if bridge is not None:
+                bridge.apuntes = apuntes
+            serializer = getattr(getattr(transport, "_params", None), "serializer", None)
+            if serializer is not None:
+                serializer.on_wake = apuntes.despierta
+            if hasattr(llm, "session_notes"):
+                llm.session_notes = apuntes.nota
         registrar_conversacion(
-            user_aggregator, assistant_aggregator, aparato_de_sesion(client_id), oido=oido
+            user_aggregator, assistant_aggregator, aparato_de_sesion(client_id), oido=oido, apuntes=apuntes
         )
-        seguir_hablantes(user_aggregator, anillo, HUELLAS, hablante, aparato_de_sesion(client_id))
+        seguir_hablantes(
+            user_aggregator, anillo, HUELLAS, hablante, aparato_de_sesion(client_id), apuntes=apuntes
+        )
 
         if config.audio_debug_enabled:
             try:
@@ -5740,6 +5785,8 @@ async def _run_bot_session(
             except Exception as err:
                 logger.warning("Audio debug recorder could not start: {}", err)
         processors = [transport.input(), GrabadorDeAnillo(anillo)]
+        if apuntes is not None:
+            processors.append(Vigia(apuntes))
         if audio_debug:
             processors.append(audio_debug.input_recorder)
         processors.extend([user_aggregator, llm])
@@ -5877,11 +5924,15 @@ async def _run_bot_session(
             logger.info("Client disconnected from flow {}", flow.id)
             await worker.cancel()
 
+    if apuntes is not None:
+        apuntes.abre()
     try:
         runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
         await runner.add_workers(worker)
         await runner.run()
     finally:
+        if apuntes is not None:
+            apuntes.cierra()
         if context_for_memory:
             SESSION_MEMORY.cache(
                 client_id,

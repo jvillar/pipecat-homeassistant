@@ -242,7 +242,8 @@ class RecordingMCPClient(MCPClient):
             # isolated and covered by the real MCP transport regression tests.
             session = await self._open_session(as_owner=False)
             results = await session.call_tool(function_name, arguments=arguments)
-            if getattr(results, "isError", False):
+            # `isError` up to MCP SDK 1, `is_error` since 2
+            if getattr(results, "is_error", False) or getattr(results, "isError", False):
                 error = "MCP server reported a tool error"
         except Exception as err:
             error = f"Error calling mcp tool {function_name}: {err}"
@@ -428,8 +429,7 @@ class HomeAssistantMCPBridge:
             raise RuntimeError("MCP bridge is not started")
         for tool in tools.standard_tools:
             async def handler(params, *, name=tool.name):
-                result = await self.call_tool(name, dict(params.arguments or {}))
-                await params.result_callback(result)
+                await params.result_callback(await _resultado(self, name, params.arguments))
 
             llm.register_function(tool.name, handler)
 
@@ -464,6 +464,7 @@ class CombinedMCPBridge:
         self._tools_hidden: dict[str, set[str]] = {}
         self.oido: OidoDeSesion | None = None
         self.hablante: Any = None
+        self.apuntes: Any = None
         self.prompt_context = ""
 
     async def __aenter__(self) -> "CombinedMCPBridge":
@@ -587,8 +588,7 @@ class CombinedMCPBridge:
 
         for public_name in self._tool_routes:
             async def handler(params, *, name=public_name) -> None:
-                result = await self.call_tool(name, dict(params.arguments or {}))
-                await params.result_callback(result)
+                await params.result_callback(await _resultado(self, name, params.arguments))
 
             llm.register_function(public_name, handler)
 
@@ -601,6 +601,7 @@ class CombinedMCPBridge:
         if not route:
             raise RuntimeError(f"Unknown MCP tool: {name}")
         bridge, original_name = route
+        pedido = dict(arguments)
         hidden = self._tools_hidden.get(name)
         if hidden:
             arguments = {k: v for k, v in arguments.items() if k not in hidden}
@@ -608,7 +609,39 @@ class CombinedMCPBridge:
                 fuente = getattr(self, OCULTOS[campo])
                 if fuente is not None:
                     arguments[campo] = await fuente.ultimo()
-        return await bridge.call_tool(original_name, arguments)
+        empieza = time.perf_counter()
+        try:
+            respuesta = await bridge.call_tool(original_name, arguments)
+        except Exception as err:
+            if self.apuntes is not None:
+                self.apuntes.orden(original_name, pedido, False, str(err), time.perf_counter() - empieza)
+            raise
+        if self.apuntes is not None:
+            self.apuntes.orden(original_name, pedido, not _dice_que_no(respuesta), respuesta,
+                               time.perf_counter() - empieza)
+        return respuesta
+
+
+async def _resultado(bridge: Any, name: str, arguments: Any) -> str:
+    """The model needs an answer to every call: without one it would wait and say nothing."""
+
+    try:
+        return await bridge.call_tool(name, dict(arguments or {}))
+    except Exception as err:
+        return f"Error: {err}"
+
+
+def _dice_que_no(respuesta: str) -> bool:
+    """Home Assistant answers some orders it could not carry out without calling it an error."""
+
+    try:
+        datos = json.loads(respuesta)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(datos, dict):
+        return False
+    interior = datos.get("data") if isinstance(datos.get("data"), dict) else {}
+    return datos.get("success") is False or bool(datos.get("error")) or bool(interior.get("failed"))
 
 
 async def check_mcp(

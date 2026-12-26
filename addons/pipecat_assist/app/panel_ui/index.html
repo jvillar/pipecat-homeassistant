@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alexas de la casa</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header>
+  <div class="ancho">
+    <div class="titulo"><h1>Alexas de la casa</h1><a id="avanzado" href="../" hidden>Configuración de Pipecat</a></div>
+    <nav aria-label="Pestañas">
+      <button type="button" data-ir="ahora">Ahora</button>
+      <button type="button" data-ir="conversaciones">Conversaciones</button>
+    </nav>
+  </div>
+</header>
+<main class="ancho">
+  <p id="aviso" role="status" hidden></p>
+  <section id="ahora" aria-label="Ahora">
+    <div id="aparatos"></div>
+    <div class="dos">
+      <div class="g3"><h2>Necesita que lo mires</h2><div id="mirar"></div></div>
+      <div class="g2"><h2>Últimas 24 horas</h2><div id="dia"></div></div>
+    </div>
+  </section>
+  <section id="conversaciones" aria-label="Conversaciones" hidden>
+    <div class="filtros">
+      <button type="button" data-filtro="todo">Todas</button>
+      <button type="button" data-filtro="mal">Fallaron</button>
+      <button type="button" data-filtro="nadie">Se despertó sola</button>
+      <button type="button" data-filtro="bien">Fueron bien</button>
+      <label for="busca" class="oculto">Buscar</label>
+      <input id="busca" type="search" placeholder="Buscar por lo que se dijo o quién">
+    </div>
+    <div class="dos">
+      <div class="g2"><div id="lista"></div><button type="button" id="mas" hidden>Ver anteriores</button></div>
+      <div class="g3" id="detalle" tabindex="-1"></div>
+    </div>
+    <p class="s" id="guarda"></p>
+  </section>
+</main>
+<script src="panel.js"></script>
+</body>
+</html>

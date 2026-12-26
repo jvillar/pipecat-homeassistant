@@ -257,8 +257,11 @@ def seguir_hablantes(
     hablante: HablanteDeSesion,
     aparato: str,
     escribir: Callable[[str], None] = logger.info,
+    apuntes: Any = None,
 ) -> None:
-    """Identify the speaker of every user turn of one session (and enrol, and record, when asked)."""
+    """Identify the speaker of every user turn of one session (and enrol, and record, when asked).
+
+    `apuntes` (the panel's notebook) also gets who spoke and the turn's audio."""
 
     estado: dict[str, Any] = {"inicio": 0.0, "grabado": None}
 
@@ -280,6 +283,8 @@ def seguir_hablantes(
         except Exception as err:  # a missing model must not break the conversation
             logger.warning("Voiceprint failed: {}", err)
             hablante.listo(dict(DESCONOCIDA))
+            if apuntes is not None:
+                apuntes.quien(DESCONOCIDA, audio, sr)
             return
         alta = huellas.alta_pendiente(aparato)
         if alta:
@@ -288,6 +293,8 @@ def seguir_hablantes(
             escribir(f"Speaker {aparato}: enrolled a turn for {alta}")
         resultado = huellas.identificar(huella)
         hablante.listo(resultado)
+        if apuntes is not None:
+            apuntes.quien(resultado, audio, sr)
         escribir(
             f"Speaker {aparato}: {resultado['persona'] or '?'} {resultado['seguridad']} {resultado.get('similitudes', {})}"
         )

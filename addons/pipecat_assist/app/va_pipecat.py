@@ -62,6 +62,7 @@ class VaPipecatFrameSerializer(FrameSerializer):
         )
         self._reset_audio_probe()
         self.browser_rtvi = browser_rtvi
+        self.on_wake: Callable[[], None] | None = None
 
     def _reset_audio_probe(self) -> None:
         self._probe_samples = 0
@@ -140,6 +141,8 @@ class VaPipecatFrameSerializer(FrameSerializer):
         action = self.protocol.client_action(data)
         if action == "wake":
             self._reset_audio_probe()
+            if self.on_wake is not None:
+                self.on_wake()
         if action in {"interrupt", "stop"}:
             return InterruptionWorkerFrame()
         return None

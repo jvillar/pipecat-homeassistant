@@ -1,5 +1,5 @@
 name: Pipecat Assist (GPT-Live reopen fix)
-version: "0.2.7-jv21"
+version: "0.2.7-jv22"
 slug: pipecat_assist
 description: Realtime Pipecat assistant for Home Assistant with MCP device control and ESP32 satellite support.
 url: https://github.com/jvillar/pipecat-homeassistant
@@ -12,6 +12,9 @@ boot: auto
 host_network: true
 ingress: true
 ingress_port: 7860
+ingress_entry: panel/
+panel_title: Alexas
+panel_admin: false
 panel_icon: mdi:account-voice
 homeassistant_api: true
 hassio_api: true
@@ -19,6 +22,13 @@ hassio_role: manager
 options:
   runner_port: 7860
   log_level: "INFO"
+  panel_users: []
+  panel_audio_days: 7
+  panel_text_days: 90
 schema:
   runner_port: port
   log_level: list(DEBUG|INFO|WARNING|ERROR)
+  panel_users:
+    - str
+  panel_audio_days: int(0,90)
+  panel_text_days: int(1,730)
