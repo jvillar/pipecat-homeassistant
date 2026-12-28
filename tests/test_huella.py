@@ -141,12 +141,13 @@ class SeguirHablantesTests(unittest.TestCase):
     def tearDown(self):
         self.dir.cleanup()
 
-    def _turno(self, huellas, aparato="pantalla_despacho", texto="Enciende la luz.", otro_turno_antes_del_texto=False):
+    def _turno(self, huellas, aparato="pantalla_despacho", texto="Enciende la luz.", otro_turno_antes_del_texto=False,
+               nadie=None):
         async def caso():
             usuario = _Agregador()
             anillo = AnilloDeAudio(segundos=30)
             hablante = HablanteDeSesion()
-            seguir_hablantes(usuario, anillo, huellas, hablante, aparato, escribir=lambda _l: None)
+            seguir_hablantes(usuario, anillo, huellas, hablante, aparato, escribir=lambda _l: None, nadie=nadie)
             await usuario.manejadores["on_user_turn_started"](usuario, None)
             ahora = time.monotonic()
             for i in range(50):
@@ -165,6 +166,14 @@ class SeguirHablantesTests(unittest.TestCase):
         h = Huellas(self.carpeta, extractor=_voz([1.0, 0.0]))
         h.aprender("José", np.array([1.0, 0.0]))
         self.assertEqual(self._turno(h)["persona"], "José")
+
+    def test_avisa_cuando_no_se_parece_a_nadie(self):
+        for voz, avisos in (([1.0, 0.0], 0), ([0.0, 1.0], 1)):
+            h = Huellas(self.carpeta, extractor=_voz(voz))
+            h.aprender("Ana", np.array([1.0, 0.0]))
+            avisado = []
+            self._turno(h, nadie=lambda: avisado.append(1))
+            self.assertEqual(len(avisado), avisos)
 
     def test_el_turno_de_alta_aprende_la_voz(self):
         h = Huellas(self.carpeta, extractor=_voz([0.0, 1.0]))

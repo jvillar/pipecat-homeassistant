@@ -327,6 +327,18 @@ class ListeningWindowTests(unittest.TestCase):
         self.t += 9
         self.assertEqual(self.send("close-if-silent")["reason"], "stopped")
 
+    def test_it_waits_for_the_answer_a_noise_cut_even_out_of_time(self):
+        self.reply("Hecho.")
+        self.t += 9
+        self.send("user-started-speaking")
+        self.send("user-stopped-speaking")
+        self.p.owe_answer()
+        self.assertIsNone(self.send("user-transcription", text="", final=True))
+        self.assertEqual(self.p.current_phase, "thinking")
+        self.assertIsNone(self.send("close-if-silent"))
+        self.assertEqual(self.send("bot-started-speaking")["phase"], "speaking")
+        self.assertFalse(self.p.answer_owed)
+
     def test_a_question_waits_longer_for_its_answer(self):
         self.assertEqual(self.reply("¿Cuál de las dos?")["follow_up_ms"], 8000)
         self.assertEqual(self.reply("Hecho.")["follow_up_ms"], 2000)

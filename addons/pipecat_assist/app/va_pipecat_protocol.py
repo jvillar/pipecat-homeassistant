@@ -100,6 +100,8 @@ class VaPipecatProtocol:
     user_speaking: bool = False
     # the last turn was only noise and nothing has happened since
     only_noise: bool = False
+    # a noise cut an answer that is on its way again
+    answer_owed: bool = False
 
     def hello(self) -> str:
         """Return the server capability handshake."""
@@ -158,6 +160,7 @@ class VaPipecatProtocol:
             self.unheard_turns = 0
             self.user_speaking = False
             self.only_noise = False
+            self.answer_owed = False
             self.listen_until = self.clock() + WAKE_WINDOW_MS / 1000
             return "wake"
         if message_type == "interrupt":
@@ -250,10 +253,17 @@ class VaPipecatProtocol:
             return None
         if self.active_tool_calls or self.tool_start_pending or self.assistant_text:
             return None
+        if self.answer_owed:
+            return self.phase_message("thinking")
         self.only_noise = True
         if self.seconds_left() <= 0:
             return self._close()
         return self.phase_message("listening")
+
+    def owe_answer(self) -> None:
+        """The answer that a noise cut is coming: the device must wait for it instead of closing."""
+
+        self.answer_owed = True
 
     def seconds_left(self) -> float:
         return self.listen_until - self.clock()
@@ -281,6 +291,7 @@ class VaPipecatProtocol:
             self.active = True
             self.stop_requested = False
             self.only_noise = False
+            self.answer_owed = False
             if not self.user_speaking:
                 self.user_speaking = True
                 self.unheard_turns += 1
@@ -347,6 +358,7 @@ class VaPipecatProtocol:
         if message_type == "bot-started-speaking":
             self.unheard_turns = 0
             self.only_noise = False
+            self.answer_owed = False
             return self.phase_message("speaking")
 
         if message_type in {

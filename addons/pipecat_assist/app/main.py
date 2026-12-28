@@ -5776,11 +5776,14 @@ async def _run_bot_session(
                 )
             if hasattr(llm, "session_notes"):
                 llm.session_notes = apuntes.nota
+            if serializer is not None and hasattr(llm, "on_answer_owed"):
+                llm.on_answer_owed = serializer.protocol.owe_answer
         registrar_conversacion(
             user_aggregator, assistant_aggregator, aparato_de_sesion(client_id), oido=oido, apuntes=apuntes
         )
         seguir_hablantes(
-            user_aggregator, anillo, HUELLAS, hablante, aparato_de_sesion(client_id), apuntes=apuntes
+            user_aggregator, anillo, HUELLAS, hablante, aparato_de_sesion(client_id), apuntes=apuntes,
+            nadie=getattr(llm, "hold_answer_until_words", None),
         )
 
         if config.audio_debug_enabled:

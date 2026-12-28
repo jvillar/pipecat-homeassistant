@@ -1,0 +1,300 @@
+--- a/pipecat/services/openai/realtime/llm.py
++++ b/pipecat/services/openai/realtime/llm.py
+@@ -6,6 +6,7 @@
+ 
+ """OpenAI Realtime LLM service implementation with WebSocket support."""
+ 
++import asyncio
+ import base64
+ import io
+ import json
+@@ -405,6 +406,24 @@
+         # When True the app judges talk over the reply: speech no longer
+         # truncates the reply by itself, a cut comes as an interruption.
+         self.judge_talk_over = False
++
++        # The server cuts a reply when it hears anything, even with
++        # interrupt_response off, and a click is enough. Each cut is kept as
++        # (turn being answered, turn that cut it, spoken item) until the
++        # transcript of the cutting turn says whether anyone spoke: if nobody
++        # did, the answer is asked for again.
++        self._cut_answers: list[tuple[str | None, str | None, str | None]] = []
++        self._untranscribed_items: set[str] = set()
++        self._noise_items: set[str] = set()
++        # Set by the app: called when an answer cut by a noise is on its way again.
++        self.on_answer_owed = lambda: None
++        # The answer to a turn that sounds like a noise waits for its words.
++        self._speech_started_at = 0.0
++        self._speech_seconds = 0.0
++        self._held_item = None
++        self._held_events: list = []
++        self._held_task = None
++        self._releasing = None
+ 
+         self._current_assistant_response = None
+         self._current_audio_response = None
+@@ -624,6 +643,14 @@
+             is_realtime_service=True,
+             user_turn_strategies=ExternalUserTurnStrategies() if emits_turn_frames else None,
+         )
++
++    @override
++    async def _handle_interruptions(self, _: InterruptionFrame):
++        """Let the tool calls under way finish.
++
++        The order was given and may already be carried out; cancelling the call
++        would only lose its result, and the interruption may be a mere noise.
++        """
+ 
+     async def _handle_interruption(self):
+         if self._is_turn_detection_disabled():
+@@ -874,6 +901,7 @@
+             # A new session knows none of the old call ids, and no response is
+             # running in it.
+             self._open_function_calls = set()
++            self._forget_cuts()
+             self._response_active = False
+             self._response_create_owed = False
+             self._disconnecting = False
+@@ -1044,6 +1072,7 @@
+     async def _handle_evt_session_created(self, evt):
+         # session.created is received right after connecting. Send a message
+         # to configure the session properties.
++        self._forget_cuts()
+         await self._send_session_update()
+ 
+     async def _handle_evt_session_updated(self, evt):
+@@ -1065,6 +1094,8 @@
+ 
+         if evt.response_id in self._unwanted_responses:
+             return
++        if self._hold(evt):
++            return
+         self._turn_answered()
+         self._responses_with_audio.add(evt.response_id)
+ 
+@@ -1162,6 +1193,7 @@
+         if evt.item_id in self._items_to_delete:
+             self._items_to_delete.discard(evt.item_id)
+             await self.send_client_event(events.ConversationItemDeleteEvent(item_id=evt.item_id))
++        await self._turn_judged(evt.item_id, wordless=self._is_wordless(evt.transcript))
+ 
+         self._turn_transcribed = True
+         if self._hide_transcript:
+@@ -1183,10 +1215,16 @@
+     async def _handle_evt_response_created(self, evt):
+         """Note the response, which takes in everything delivered before it."""
+         self._response_active = True
+-        self._results_awaiting_response = False
++        took_results, self._results_awaiting_response = self._results_awaiting_response, False
+         self._cancel_sent = False
+         self._active_response_id = evt.response.id
+         self._answering_item, self._last_user_item = self._last_user_item, None
++        if self._answering_item is None:
++            # Asked for by us, with everything pending before it.
++            self._cut_answers.clear()
++        elif took_results:
++            # If this turn was a noise, the tool results it answers are still owed.
++            self._cut_answers.append((None, self._answering_item, None))
+         if self._answering_item in self._discarded_items:
+             await self._cancel_unwanted_answer()
+ 
+@@ -1213,10 +1251,133 @@
+         self._turn_answered()
+         self._items_to_delete.add(item_id)
+         if self._response_active and item_id == self._answering_item:
++            held = item_id == self._held_item
+             await self._cancel_unwanted_answer()
++            if held:
++                await self._drop_held_answer()
+         else:
+             self._discarded_items.add(item_id)
+ 
++    def _forget_cuts(self):
++        self._cut_answers.clear()
++        self._untranscribed_items.clear()
++        self._noise_items.clear()
++        self._forget_hold()
++
++    def _note_cut_answer(self, cutter):
++        """Remember the answer that the speech just heard has cut, if there was one."""
++        playing = self._current_audio_response
++        if not self._response_active and playing is None:
++            return
++        if self._answering_item in self._noise_items:
++            return
++        if self._response_active and self._active_response_id in self._unwanted_responses:
++            return
++        self._cut_answers.append((self._answering_item, cutter, playing.item_id if playing else None))
++
++    async def _turn_judged(self, item_id, *, wordless: bool):
++        """The transcript of a turn says whether it was someone speaking or a noise."""
++        self._untranscribed_items.discard(item_id)
++        if wordless:
++            self._noise_items.add(item_id)
++            if item_id == self._held_item:
++                self._forget_hold()
++            self._cut_answers = [cut for cut in self._cut_answers if cut[0] != item_id]
++        else:
++            # Someone spoke: what that turn cut, and anything older, stays cut.
++            last = max((i for i, cut in enumerate(self._cut_answers) if cut[1] == item_id), default=-1)
++            self._cut_answers = self._cut_answers[last + 1 :]
++            if item_id == self._held_item:
++                await self._release_held_answer()
++        await self._maybe_repeat_cut_answer()
++
++    async def _maybe_repeat_cut_answer(self):
++        if not self._cut_answers or not self._api_session_ready:
++            return
++        waiting_for = {self._speech_item}.union(*((cut[0], cut[1]) for cut in self._cut_answers))
++        if waiting_for & self._untranscribed_items:
++            return
++        self.on_answer_owed()
++        # A running tool call brings its own response; a running response, or
++        # the one the server is about to give the noise, has to end first.
++        if self._open_function_calls or self._response_active or self._last_user_item is not None:
++            return
++        logger.info(f"{self}: a noise cut the answer; asking for it again")
++        spoken = {cut[2] for cut in self._cut_answers if cut[2]}
++        self._cut_answers.clear()
++        for item_id in spoken:
++            # Without the half it did say, or the model believes it has answered.
++            await self.send_client_event(events.ConversationItemDeleteEvent(item_id=item_id))
++        self._response_active = True
++        await self.push_frame(LLMFullResponseStartFrame())
++        await self.start_processing_metrics()
++        await self.start_ttfb_metrics()
++        await self.send_client_event(
++            events.ResponseCreateEvent(
++                response=events.ResponseProperties(output_modalities=self._get_enabled_modalities())
++            )
++        )
++
++    def hold_answer_until_words(self, *, longest: float = 1.3, wait: float = 1.2):
++        """Keep the answer to the last turn silent until its transcript arrives.
++
++        For a turn whose voice nobody recognises: if it was a noise its answer
++        is dropped unheard. Only short turns, and never longer than `wait`.
++        """
++        item_id = self._last_user_item or self._answering_item
++        if (
++            item_id is None
++            or item_id != self._speech_item
++            or item_id not in self._untranscribed_items
++            or self._speech_seconds > longest
++            or self._active_response_id in self._responses_with_audio
++            or self._held_item is not None
++        ):
++            return
++        self._held_item = item_id
++        self._held_task = self.create_task(self._release_held_answer_after(wait))
++
++    def _hold(self, evt) -> bool:
++        if self._held_item is None or self._answering_item != self._held_item or evt is self._releasing:
++            return False
++        if evt.type == "response.done" and not self._held_events:
++            return False
++        self._held_events.append(evt)
++        return True
++
++    async def _release_held_answer_after(self, seconds: float):
++        await asyncio.sleep(seconds)
++        self._held_task = None
++        await self._release_held_answer()
++
++    def _forget_hold(self) -> list:
++        task, self._held_task = self._held_task, None
++        if task is not None:
++            task.cancel()
++        held, self._held_events = self._held_events, []
++        self._held_item = None
++        return held
++
++    async def _release_held_answer(self):
++        handlers = {
++            "response.output_audio.delta": self._handle_evt_audio_delta,
++            "response.output_audio_transcript.delta": self._handle_evt_audio_transcript_delta,
++            "response.done": self._handle_evt_response_done,
++        }
++        # Held until the last one is out: what the server sends meanwhile queues behind.
++        while self._held_events:
++            self._releasing = self._held_events.pop(0)
++            await handlers[self._releasing.type](self._releasing)
++        self._releasing = None
++        self._forget_hold()
++
++    async def _drop_held_answer(self):
++        """Nobody will hear it; if the server already finished it, close it here too."""
++        self._unwanted_responses.add(self._active_response_id)
++        for evt in self._forget_hold():
++            if evt.type == "response.done":
++                await self._handle_evt_response_done(evt)
++
+     async def discard_user_turn(self):
+         """Give the user turn being heard no answer, and delete its words."""
+         if self._speech_item is not None:
+@@ -1226,6 +1387,8 @@
+     @traced_openai_realtime(operation="llm_response")
+     async def _handle_evt_response_done(self, evt):
+         # todo: figure out whether there's anything we need to do for "cancelled" events
++        if evt.response.id not in self._unwanted_responses and self._hold(evt):
++            return
+         if evt.response.status != "completed":
+             logger.info(f"{self}: response {evt.response.id} ended {evt.response.status}: {evt.response.status_details}")
+         # usage metrics
+@@ -1256,6 +1419,7 @@
+                 self._response_create_owed = False
+                 if self._results_awaiting_response:
+                     await self._create_response()
++            await self._maybe_repeat_cut_answer()
+             return
+         # Push TTSStoppedFrame here (rather than on each per-item
+         # response.output_audio.done) so that a response containing multiple
+@@ -1277,6 +1441,7 @@
+             self._response_create_owed = False
+             if self._results_awaiting_response:
+                 await self._create_response()
++        await self._maybe_repeat_cut_answer()
+         # error handling
+         if evt.response.status == "failed":
+             error = (evt.response.status_details or {}).get("error") or {}
+@@ -1298,6 +1463,8 @@
+         # the output modality is "audio" (the default)
+         if evt.response_id in self._unwanted_responses:
+             return
++        if self._hold(evt):
++            return
+         if evt.delta:
+             await self._push_output_transcript_text_frames(evt.delta)
+ 
+@@ -1370,6 +1537,9 @@
+         # which is good: in that case, local turn detection is responsible for
+         # this work.
+         self._speech_item = getattr(evt, "item_id", None)
++        self._speech_started_at = time.monotonic()
++        if self._speech_item is not None:
++            self._untranscribed_items.add(self._speech_item)
+         logger.debug(f"{self}: server heard speech start ({self._speech_item})")
+         if self._turn_starts and self._turn_over() and time.monotonic() - self._turn_heard_at > 10:
+             # The turn before this one got no answer and is old: it is not part of this one.
+@@ -1382,6 +1552,12 @@
+             self._starts_to_hide -= 1
+             return
+         if not self.judge_talk_over:
++            self._note_cut_answer(self._speech_item)
++            if self._held_item is not None:
++                if self._response_active and self._answering_item == self._held_item:
++                    await self._drop_held_answer()
++                else:
++                    self._forget_hold()
+             self._response_create_owed = False
+             await self._truncate_current_audio_response()
+         await self.broadcast_frame(ProposedUserStartedSpeakingFrame)
+@@ -1391,6 +1567,7 @@
+         # which is good: in that case, local turn detection is responsible for
+         # this work.
+         self._last_user_item = getattr(evt, "item_id", None)
++        self._speech_seconds = time.monotonic() - self._speech_started_at
+         self._turn_stops += 1
+         self._turn_heard_at = time.monotonic()
+         await self.start_ttfb_metrics()
