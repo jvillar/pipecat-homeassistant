@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +14,11 @@ PROTOCOL_NAME = "va-pipecat"
 PROTOCOL_VERSION = 1
 USER_PHRASE_WORDS = 4
 ASSISTANT_PHRASE_WORDS = 6
+# how long the microphone waits for the first words after a wake, and for the answer to the assistant's own question
+WAKE_WINDOW_MS = 8000
+QUESTION_WINDOW_MS = 8000
+# our own message, sent through the pipeline when the time to say something is over
+CLOSE_IF_SILENT = "close-if-silent"
 
 
 def _compact_json(payload: dict[str, Any]) -> str:
@@ -87,6 +93,13 @@ class VaPipecatProtocol:
     assistant_priority: int = 0
     active_tool_calls: set[str] = field(default_factory=set)
     tool_start_pending: bool = False
+    clock: Callable[[], float] = time.monotonic
+    listen_until: float = 0.0
+    # user turns whose transcript has not arrived yet
+    unheard_turns: int = 0
+    user_speaking: bool = False
+    # the last turn was only noise and nothing has happened since
+    only_noise: bool = False
 
     def hello(self) -> str:
         """Return the server capability handshake."""
@@ -107,6 +120,7 @@ class VaPipecatProtocol:
                     "barge_in": True,
                     "interim_transcripts": True,
                     "server_phases": True,
+                    "pre_wake_audio": 1,
                 },
                 "follow_up_ms": self.follow_up_ms,
                 "follow_up_open_delay_ms": self.follow_up_open_delay_ms,
@@ -141,6 +155,10 @@ class VaPipecatProtocol:
             self.assistant_priority = 0
             self.active_tool_calls.clear()
             self.tool_start_pending = False
+            self.unheard_turns = 0
+            self.user_speaking = False
+            self.only_noise = False
+            self.listen_until = self.clock() + WAKE_WINDOW_MS / 1000
             return "wake"
         if message_type == "interrupt":
             self.stop_requested = False
@@ -222,6 +240,30 @@ class VaPipecatProtocol:
         payload.update(extra)
         return _compact_json(payload)
 
+    def _wordless_turn(self) -> str | None:
+        """A noise took the turn: nobody will answer it, so the device must not stay "thinking" with the mic open.
+
+        It goes back to listening for what was left of the window; noises never extend it.
+        """
+
+        if self.unheard_turns or self.user_speaking or self.current_phase not in {"thinking", "listening"}:
+            return None
+        if self.active_tool_calls or self.tool_start_pending or self.assistant_text:
+            return None
+        self.only_noise = True
+        if self.seconds_left() <= 0:
+            return self._close()
+        return self.phase_message("listening")
+
+    def seconds_left(self) -> float:
+        return self.listen_until - self.clock()
+
+    def _close(self) -> str:
+        self.active = False
+        self.only_noise = False
+        self.current_phase = "idle"
+        return self.interrupt_message("stopped")
+
     def on_rtvi_message(self, message: dict[str, Any]) -> str | None:
         """Translate one RTVI observer message to the satellite protocol."""
 
@@ -232,9 +274,16 @@ class VaPipecatProtocol:
         data = message.get("data")
         data = data if isinstance(data, dict) else {}
 
+        if message_type == CLOSE_IF_SILENT:
+            return self._close() if self.only_noise and self.seconds_left() <= 0 else None
+
         if message_type in {"user-started-speaking", "vad-user-started-speaking"}:
             self.active = True
             self.stop_requested = False
+            self.only_noise = False
+            if not self.user_speaking:
+                self.user_speaking = True
+                self.unheard_turns += 1
             self.user_text = ""
             self.user_emitted_text = ""
             self.assistant_segments.clear()
@@ -244,6 +293,7 @@ class VaPipecatProtocol:
             return self.phase_message("listening")
 
         if message_type in {"user-stopped-speaking", "vad-user-stopped-speaking"}:
+            self.user_speaking = False
             return self.phase_message("thinking")
 
         if message_type == "user-transcription":
@@ -252,6 +302,10 @@ class VaPipecatProtocol:
             )
             final = bool(data.get("final"))
             if final:
+                self.unheard_turns = max(0, self.unheard_turns - 1)
+                if not any(ch.isalnum() for ch in str(data.get("text") or "")):
+                    return self._wordless_turn()
+                self.only_noise = False
                 self.last_user_text = self.user_text
             if not final and not _phrase_ready(
                 self.user_text,
@@ -291,6 +345,8 @@ class VaPipecatProtocol:
             return self.phase_message("thinking")
 
         if message_type == "bot-started-speaking":
+            self.unheard_turns = 0
+            self.only_noise = False
             return self.phase_message("speaking")
 
         if message_type in {
@@ -351,7 +407,10 @@ class VaPipecatProtocol:
             self.active = not terminal
             self.stop_requested = False
             next_phase = "thanks" if terminal else "listening"
-            phase_extra = {"terminal": True} if terminal else {"follow_up": True}
+            question = assistant_text.rstrip(" »\"").endswith("?")
+            window = max(self.follow_up_ms, QUESTION_WINDOW_MS) if question and self.follow_up_ms else self.follow_up_ms
+            self.listen_until = self.clock() + (window + self.follow_up_open_delay_ms) / 1000
+            phase_extra = {"terminal": True} if terminal else {"follow_up": True, "follow_up_ms": window}
             if assistant_text and assistant_text != self.assistant_emitted_text:
                 self.assistant_emitted_text = assistant_text
                 return self.transcript_message(
@@ -363,7 +422,7 @@ class VaPipecatProtocol:
                 )
             if terminal:
                 return self.phase_message("thanks", terminal=True)
-            return self.phase_message("listening", follow_up=True)
+            return self.phase_message("listening", **phase_extra)
 
         if message_type in {"error", "error-response"}:
             return self.error_message(

@@ -17,10 +17,10 @@ import httpx
 from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 
-from app.oido import CAMPO as OIDO, OidoDeSesion
+from app.oido import CAMPO as OIDO, CAMPO_ANTES, OidoDeSesion
 
 # hidden tool field -> the session object (an attribute of the bridge) whose ultimo() fills it
-OCULTOS = {OIDO: "oido", "hablante": "hablante"}
+OCULTOS = {OIDO: "oido", CAMPO_ANTES: "antes", "hablante": "hablante"}
 from mcp.client.session_group import StreamableHttpParameters
 from mcp.shared.exceptions import MCPError
 
@@ -463,6 +463,7 @@ class CombinedMCPBridge:
         # hidden fields Pipecat fills for the tools that declare them; the model never sees or sets them
         self._tools_hidden: dict[str, set[str]] = {}
         self.oido: OidoDeSesion | None = None
+        self.antes: Any = None
         self.hablante: Any = None
         self.apuntes: Any = None
         self.prompt_context = ""

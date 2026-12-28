@@ -144,6 +144,28 @@ class CuadernoTests(unittest.TestCase):
         self.pide("Hola")
         self.contesta("Hola.")
 
+    def test_what_woke_it_is_kept_with_its_call(self):
+        self.a.despierta()
+        self.a.previo(b"\1\0" * 800)
+        self.a.previo(b"\2\0" * 800)
+        self.a.previo(b"")
+        ruta = self.cuaderno.ruta_previo(self.todos()[0].id)
+        self.assertEqual(ruta.stat().st_size, 44 + 3200)
+        self.cuaderno.borrar(self.todos()[0].id)
+        self.assertFalse(ruta.exists())
+
+    def test_what_woke_it_expires_like_any_audio(self):
+        import os
+
+        self.a.despierta()
+        self.a.previo(b"\1\0")
+        self.a.previo(b"")
+        ruta = self.cuaderno.ruta_previo(self.todos()[0].id)
+        os.utime(ruta, (self.t, self.t))
+        self.t += 8 * 86400
+        self.cuaderno.limpiar()
+        self.assertFalse(ruta.exists())
+
     def test_connections(self):
         self.a.abre()
         self.t += 5

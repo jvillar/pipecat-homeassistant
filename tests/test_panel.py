@@ -128,6 +128,28 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(contar_orden("voz_clima_habitacion", {"habitacion": "sala", "accion": "enfriar", "temperatura": 23}),
                          "Clima habitacion: sala, enfriar, 23")
 
+    def test_a_request_nobody_called_for_says_so(self):
+        self.pide("Hola", contesta="Hola.")
+        self.t += 60
+        self.a.empieza()
+        self.a.termina()
+        self.a.oye("ponme otra cerveza")
+        suelta, llamada = self.web.get("/api/panel/turnos").json()["turnos"]
+        self.assertEqual((suelta["llamada"], llamada["llamada"]), (False, True))
+        detalle = self.web.get(f"/api/panel/turnos/{suelta['id']}").json()
+        self.assertIn("seguía escuchando", detalle["pasos"][0]["texto"])
+
+    def test_what_woke_it_can_be_played(self):
+        self.pide("Hola", contesta="Hola.")
+        (t,) = self.web.get("/api/panel/turnos").json()["turnos"]
+        url = f"/api/panel/turnos/{t['id']}"
+        self.assertFalse(self.web.get(url).json()["previo"])
+        self.assertEqual(self.web.get(url + "/previo").status_code, 404)
+        self.a.previo(b"\1\0" * 100)
+        self.a.previo(b"")
+        self.assertTrue(self.web.get(url).json()["previo"])
+        self.assertEqual(self.web.get(url + "/previo").headers["content-type"], "audio/wav")
+
 
 if __name__ == "__main__":
     unittest.main()

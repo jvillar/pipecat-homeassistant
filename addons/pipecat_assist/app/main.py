@@ -2014,6 +2014,8 @@ def _should_end_conversation(*texts: str | None) -> bool:
     short_end_pattern = re.compile(
         r"^(?:ok|okej|dobra|no|dziekuje|dzieki|thanks|thank you)?\s*"
         r"(?:koniec|wystarczy|goodbye|bye)\s*$"
+        r"|^(?:(?:vale|ok|bueno|no|nada|ya esta|eso es todo|muchas) )*"
+        r"(?:gracias|nada mas|ya esta|eso es todo|dejalo|callate|adios|hasta luego|hasta manana|buenas noches)\s*$"
     )
     for text in texts:
         clean = _conversation_end_text(text)
@@ -5757,6 +5759,7 @@ async def _run_bot_session(
         hablante = HablanteDeSesion()
         if bridge is not None:
             bridge.oido = oido
+            bridge.antes = oido.antes
             bridge.hablante = hablante
         if is_esphome_satellite:
             apuntes = Apuntes(CUADERNO, aparato_de_sesion(client_id))
@@ -5764,7 +5767,13 @@ async def _run_bot_session(
                 bridge.apuntes = apuntes
             serializer = getattr(getattr(transport, "_params", None), "serializer", None)
             if serializer is not None:
+                from pipecat.frames.frames import OutputTransportMessageUrgentFrame
+
                 serializer.on_wake = apuntes.despierta
+                serializer.on_pre_wake_audio = apuntes.previo
+                serializer.send_later = lambda message: worker.queue_frame(
+                    OutputTransportMessageUrgentFrame(message=message)
+                )
             if hasattr(llm, "session_notes"):
                 llm.session_notes = apuntes.nota
         registrar_conversacion(

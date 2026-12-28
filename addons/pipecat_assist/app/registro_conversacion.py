@@ -64,6 +64,8 @@ def registrar_conversacion(
     async def _dicho(_agregador, mensaje):
         texto = (getattr(mensaje, "content", "") or "").strip()
         if texto:
+            if oido is not None:
+                oido.dice(texto)
             if apuntes is not None:
                 apuntes.dice(texto, bool(getattr(mensaje, "interrupted", False)))
             corte = " (interrupted)" if getattr(mensaje, "interrupted", False) else ""

@@ -256,5 +256,85 @@ class VaPipecatProtocolTests(unittest.TestCase):
         self.assertEqual(hello["playback_prebuffer_ms"], 180)
 
 
+class ListeningWindowTests(unittest.TestCase):
+    """Noises must not keep the microphone open, nor cut whoever is about to speak."""
+
+    def setUp(self):
+        self.t = 100.0
+        self.p = VaPipecatProtocol(_never_terminal, follow_up_ms=2000, follow_up_open_delay_ms=700, clock=lambda: self.t)
+        self.p.client_action('{"type":"wake"}')
+
+    def send(self, message_type, **data):
+        wire = self.p.on_rtvi_message({"label": "rtvi-ai", "type": message_type, "data": data})
+        return json.loads(wire) if wire else None
+
+    def noise(self):
+        self.send("user-started-speaking")
+        self.send("user-stopped-speaking")
+        return self.send("user-transcription", text="", final=True)
+
+    def reply(self, text):
+        self.send("user-started-speaking")
+        self.send("user-stopped-speaking")
+        self.send("user-transcription", text="Hola.", final=True)
+        self.send("bot-started-speaking")
+        self.send("bot-output", text=text)
+        return self.send("bot-stopped-speaking")
+
+    def test_a_noise_right_after_waking_keeps_listening(self):
+        self.t += 1
+        self.assertEqual(self.noise()["phase"], "listening")
+        self.assertAlmostEqual(self.p.seconds_left(), 7)
+
+    def test_noises_do_not_extend_the_window(self):
+        self.reply("Hecho.")
+        self.t += 1
+        self.assertEqual(self.noise()["phase"], "listening")
+        self.t += 2
+        self.assertEqual(self.noise(), {"type": "interrupt", "reason": "stopped", "turn_id": 1})
+        self.assertEqual(self.p.current_phase, "idle")
+
+    def test_it_closes_when_the_time_is_over_after_a_noise(self):
+        self.reply("Hecho.")
+        self.noise()
+        self.assertIsNone(self.send("close-if-silent"))
+        self.t += 3
+        self.assertEqual(self.send("close-if-silent")["reason"], "stopped")
+        self.assertIsNone(self.send("close-if-silent"))
+
+    def test_somebody_speaking_at_the_end_of_the_window_is_not_cut(self):
+        self.reply("Hecho.")
+        self.noise()
+        self.t += 2.5
+        self.send("user-started-speaking")
+        self.t += 1
+        self.assertIsNone(self.send("close-if-silent"))
+        self.send("user-stopped-speaking")
+        self.assertIsNone(self.send("close-if-silent"))
+
+    def test_a_late_noise_transcript_does_not_touch_the_words_that_follow(self):
+        self.send("user-started-speaking")
+        self.send("user-stopped-speaking")
+        self.send("user-started-speaking")
+        self.t += 20
+        self.assertIsNone(self.send("user-transcription", text="", final=True))
+        self.send("user-stopped-speaking")
+        self.assertEqual(self.p.current_phase, "thinking")
+
+    def test_the_cancelled_answer_starting_late_does_not_keep_it_thinking(self):
+        self.noise()
+        self.send("bot-llm-started")
+        self.t += 9
+        self.assertEqual(self.send("close-if-silent")["reason"], "stopped")
+
+    def test_a_question_waits_longer_for_its_answer(self):
+        self.assertEqual(self.reply("¿Cuál de las dos?")["follow_up_ms"], 8000)
+        self.assertEqual(self.reply("Hecho.")["follow_up_ms"], 2000)
+
+    def test_no_window_means_no_window_even_after_a_question(self):
+        self.p.follow_up_ms = 0
+        self.assertEqual(self.reply("¿Cuál?")["follow_up_ms"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -80,6 +80,8 @@ def pasos(t: Turno) -> list[dict[str, Any]]:
     filas = []
     if t.despertada:
         filas.append((t.inicio, "Oye «Alexa».", False, None))
+    else:
+        filas.append((t.inicio, "Nadie la llama: seguía escuchando después de contestar.", False, None))
     if t.texto:
         filas.append((fin, "Terminas de hablar.", False, None))
     elif t.fin:
@@ -144,7 +146,7 @@ def ficha(t: Turno, ahora: float, nombres: dict[str, str]) -> dict[str, Any]:
     res = resultado(t, ahora)
     return {"id": t.id, "aparato": nombres.get(t.aparato, t.aparato), "inicio": t.inicio, "texto": t.texto,
             "quien": quien(t) if t.texto else "", "resultado": res, "tardo": tardo(t), "marcada": t.marcada,
-            "respuesta": t.respuesta, "audio": t.audio}
+            "respuesta": t.respuesta, "audio": t.audio, "llamada": t.despertada}
 
 
 FILTROS: dict[str, Callable[[Turno, str], bool]] = {
@@ -247,11 +249,18 @@ def rutas(cuaderno: Cuaderno, aparatos_de_ha: Callable[[], Awaitable[list[dict[s
     @r.get("/api/panel/turnos/{id_}")
     async def turno(id_: int):
         t, t0 = uno(id_), cuaderno.reloj()
-        return {**ficha(t, t0, await nombres()), "pasos": pasos(t), "por_que": por_que(t, resultado(t, t0))}
+        return {**ficha(t, t0, await nombres()), "previo": cuaderno.ruta_previo(id_).exists(), "pasos": pasos(t), "por_que": por_que(t, resultado(t, t0))}
 
     @r.get("/api/panel/turnos/{id_}/audio")
     async def audio(id_: int):
         ruta = cuaderno.ruta_audio(id_)
+        if not ruta.exists():
+            raise HTTPException(status_code=404, detail="El audio ya se borró")
+        return FileResponse(ruta, media_type="audio/wav", headers=SIN_CACHE)
+
+    @r.get("/api/panel/turnos/{id_}/previo")
+    async def previo(id_: int):
+        ruta = cuaderno.ruta_previo(id_)
         if not ruta.exists():
             raise HTTPException(status_code=404, detail="El audio ya se borró")
         return FileResponse(ruta, media_type="audio/wav", headers=SIN_CACHE)

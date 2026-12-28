@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import array
+import asyncio
 import json
 import math
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from loguru import logger
 from pipecat.frames.frames import (
@@ -23,12 +25,15 @@ from pipecat.frames.frames import (
 from pipecat.serializers.base_serializer import FrameSerializer
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 
-from app.va_pipecat_protocol import VaPipecatProtocol
+from app.va_pipecat_protocol import CLOSE_IF_SILENT, VaPipecatProtocol
 
 INPUT_SAMPLE_RATE = 16000
 OUTPUT_SAMPLE_RATE = 24000
 CHANNELS = 1
 OUTPUT_PACKET_BYTES = 1920  # 40 ms of mono PCM16 at 24 kHz
+# a binary message that starts like this is not speech for the assistant: it is what the device heard just before waking
+# up, sent so the panel can play what woke it. The mark alone means "that was all".
+PRE_WAKE_MARK = b"\x00\x80PREW\xff\x7f"
 
 
 class VaPipecatFrameSerializer(FrameSerializer):
@@ -63,6 +68,10 @@ class VaPipecatFrameSerializer(FrameSerializer):
         self._reset_audio_probe()
         self.browser_rtvi = browser_rtvi
         self.on_wake: Callable[[], None] | None = None
+        self.on_pre_wake_audio: Callable[[bytes], None] | None = None
+        # sends a message through the pipeline, for what has to reach the device later on
+        self.send_later: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        self._closing: asyncio.Task | None = None
 
     def _reset_audio_probe(self) -> None:
         self._probe_samples = 0
@@ -123,13 +132,32 @@ class VaPipecatFrameSerializer(FrameSerializer):
         if isinstance(frame, (OutputTransportMessageFrame, OutputTransportMessageUrgentFrame)):
             if self.browser_rtvi:
                 return json.dumps({"type": "rtvi", "message": frame.message}, ensure_ascii=False)
-            return self.protocol.on_rtvi_message(frame.message)
+            wordless = _is_wordless(frame.message)
+            wire = self.protocol.on_rtvi_message(frame.message)
+            if wordless and self.protocol.only_noise:
+                self._close_when_time_is_over()
+            return wire
 
         return None
+
+    def _close_when_time_is_over(self) -> None:
+        if self.send_later is None:
+            return
+        if self._closing is not None:
+            self._closing.cancel()
+        self._closing = asyncio.create_task(self._close_after(max(0.0, self.protocol.seconds_left()) + 0.05))
+
+    async def _close_after(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        await self.send_later({"label": "rtvi-ai", "type": CLOSE_IF_SILENT})
 
     async def deserialize(self, data: str | bytes) -> Frame | None:
         if isinstance(data, bytes):
             if not data or len(data) % 2:
+                return None
+            if data.startswith(PRE_WAKE_MARK):
+                if self.on_pre_wake_audio is not None:
+                    self.on_pre_wake_audio(data[len(PRE_WAKE_MARK):])
                 return None
             self._probe_input_audio(data)
             return InputAudioRawFrame(
@@ -146,6 +174,13 @@ class VaPipecatFrameSerializer(FrameSerializer):
         if action in {"interrupt", "stop"}:
             return InterruptionWorkerFrame()
         return None
+
+
+def _is_wordless(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("type") != "user-transcription":
+        return False
+    data = message.get("data") or {}
+    return bool(data.get("final")) and not any(ch.isalnum() for ch in str(data.get("text") or ""))
 
 
 def websocket_transport_params(

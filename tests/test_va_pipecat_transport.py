@@ -43,6 +43,37 @@ class VaPipecatTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(frame.sample_rate, INPUT_SAMPLE_RATE)
         self.assertEqual(frame.num_channels, CHANNELS)
 
+    async def test_what_was_heard_before_waking_is_not_speech(self):
+        from app.va_pipecat import PRE_WAKE_MARK
+
+        heard = []
+        self.serializer.on_pre_wake_audio = heard.append
+        self.assertIsNone(await self.serializer.deserialize(PRE_WAKE_MARK + b"\1\2"))
+        self.assertIsNone(await self.serializer.deserialize(PRE_WAKE_MARK))
+        self.assertEqual(heard, [b"\1\2", b""])
+
+    async def test_after_a_noise_it_asks_to_close_when_the_time_is_over(self):
+        import asyncio
+
+        sent = []
+
+        async def send(message):
+            sent.append(message["type"])
+
+        async def rtvi(message_type, **data):
+            message = {"label": "rtvi-ai", "type": message_type, "data": data}
+            return await self.serializer.serialize(OutputTransportMessageUrgentFrame(message=message))
+
+        self.serializer.send_later = send
+        await self.serializer.deserialize('{"type":"wake"}')
+        self.serializer.protocol.listen_until = self.serializer.protocol.clock() + 0.05
+        await rtvi("user-started-speaking")
+        await rtvi("user-stopped-speaking")
+        await rtvi("user-transcription", text="", final=True)
+        self.assertEqual(sent, [])
+        await asyncio.sleep(0.2)
+        self.assertEqual(sent, ["close-if-silent"])
+
     async def test_odd_length_pcm_input_is_rejected(self):
         self.assertIsNone(await self.serializer.deserialize(b"\x00"))
 

@@ -72,7 +72,7 @@ function pintaLista() {
     if (dia(t.inicio) !== anterior) nodos.push(h('p', { class: 'dia' }, anterior = dia(t.inicio)))
     nodos.push(h('button', { type: 'button', class: 'turno', 'data-id': t.id, 'aria-pressed': String(t.id === estado.id), onclick: () => elige(t.id, true) },
       h('span', { class: 'q' }, titulo(t)),
-      h('span', { class: 's' }, [t.aparato, hora(t.inicio), t.quien].filter(Boolean).join(', ')),
+      h('span', { class: 's' }, [t.aparato, hora(t.inicio), t.quien, !t.llamada && 'seguía escuchando'].filter(Boolean).join(', ')),
       h('span', { class: clase(t) }, resumen(t))))
   }
   const foco = document.activeElement?.dataset?.id
@@ -126,6 +126,9 @@ async function pintaDetalle() {
         h('pre', {}, `${p.detalle.orden}\n${JSON.stringify(p.detalle.datos, null, 1)}\n\nRespuesta en ${coma(p.detalle.tardo)} s:\n${p.detalle.respuesta}`))))),
     t.respuesta && h('div', { class: 'paso' }, h('span', { class: 't' }, 'Dijo'), h('div', { class: 'x' }, `«${t.respuesta}»`)),
     h('div', { class: 'caja' }, h('h3', {}, 'En una frase'), h('p', {}, t.por_que)),
+    t.previo && h('p', { class: 's' }, 'Lo que la despertó'),
+    t.previo && h('audio', { controls: '', preload: 'none', src: `${API}turnos/${id}/previo`, 'aria-label': 'Lo que la despertó' }),
+    t.previo && t.audio && h('p', { class: 's' }, 'Lo que oyó después'),
     t.audio && h('audio', { controls: '', preload: 'none', src: `${API}turnos/${id}/audio`, 'aria-label': 'Lo que oyó' }),
     h('div', { class: 'botones' },
       accion(t.marcada ? 'Quitar la marca' : 'Esto estuvo mal', async () => {

@@ -44,6 +44,40 @@ class OidoDeSesionTests(unittest.TestCase):
         self.assertEqual(asyncio.run(caso()), "")
 
 
+class AntesTests(unittest.TestCase):
+    def setUp(self):
+        self.t = 100.0
+        self.oido = OidoDeSesion(reloj=lambda: self.t)
+
+    def turno(self, texto, contesta=""):
+        self.oido.turno_empieza()
+        antes = asyncio.run(self.oido.antes.ultimo())
+        self.oido.oido(texto)
+        if contesta:
+            self.oido.dice(contesta)
+        return antes
+
+    def test_tras_una_pregunta_suya_da_lo_que_se_pidio_antes(self):
+        self.assertEqual(self.turno("Apaga la isla.", "¿Qué quieres apagar?"), "")
+        self.t += 5
+        self.assertEqual(self.turno("Sí, esa.", "¿Seguro?"), "Apaga la isla.")
+        self.assertEqual(self.turno("Que sí."), "Apaga la isla. Sí, esa.")
+
+    def test_si_no_pregunto_no_da_nada(self):
+        self.turno("Apaga la isla.", "Isla: luz apagada.")
+        self.assertEqual(self.turno("Fui al despacho."), "")
+
+    def test_caduca(self):
+        self.turno("Apaga la isla.", "¿Cuál?")
+        self.t += 31
+        self.assertEqual(self.turno("Sí."), "")
+
+    def test_un_ruido_en_medio_no_lo_pierde(self):
+        self.turno("Apaga la isla.", "¿Cuál?")
+        self.turno("")
+        self.assertEqual(self.turno("Esa."), "Apaga la isla.")
+
+
 class _Puente:
     name = "Home Assistant MCP"
 

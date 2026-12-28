@@ -21,6 +21,7 @@ ESPERA_RESPUESTA_S = 20.0
 ESPERA_PETICION_S = 15.0
 # speaking again this soon after a pause, with nothing answered yet, is the same request
 PAUSA_S = 4.0
+PREVIO_MAX_S = 5
 
 COLUMNAS = (
     "aparato", "inicio", "fin", "texto", "persona", "seguridad", "respuesta", "primera_voz", "cortada", "despertada",
@@ -132,13 +133,19 @@ class Cuaderno:
 
     def borrar(self, id_: int) -> bool:
         self.ruta_audio(id_).unlink(missing_ok=True)
+        self.ruta_previo(id_).unlink(missing_ok=True)
         return self._db.execute("DELETE FROM turnos WHERE id=?", (id_,)).rowcount > 0
 
     def ruta_audio(self, id_: int) -> Path:
         return self.carpeta / "audio" / f"{int(id_)}.wav"
 
-    def guardar_audio(self, id_: int, audio: bytes, sample_rate: int) -> None:
-        with wave.open(str(self.ruta_audio(id_)), "wb") as w:
+    def ruta_previo(self, id_: int) -> Path:
+        """What was heard just before it woke up."""
+
+        return self.carpeta / "audio" / f"{int(id_)}-previo.wav"
+
+    def guardar_audio(self, id_: int, audio: bytes, sample_rate: int, previo: bool = False) -> None:
+        with wave.open(str(self.ruta_previo(id_) if previo else self.ruta_audio(id_)), "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(sample_rate)
@@ -163,7 +170,8 @@ class Cuaderno:
         for f in (self.carpeta / "audio").glob("*.wav"):
             if f.stat().st_mtime < ahora - self.dias_audio * 86400:
                 f.unlink(missing_ok=True)
-                self._db.execute("UPDATE turnos SET audio=0 WHERE id=?", (f.stem,))
+                if f.stem.isdigit():
+                    self._db.execute("UPDATE turnos SET audio=0 WHERE id=?", (f.stem,))
         limite = ahora - self.dias_texto * 86400
         self._db.execute("DELETE FROM turnos WHERE inicio < ?", (limite,))
         self._db.execute("DELETE FROM conexiones WHERE t < ?", (limite,))
@@ -189,6 +197,7 @@ class Apuntes:
         self.aparato = aparato
         self._actual: Turno | None = None
         self._responde: Turno | None = None
+        self._previo = bytearray()
 
     def _ahora(self) -> float:
         return self.cuaderno.reloj()
@@ -227,6 +236,20 @@ class Apuntes:
         if t and t.texto and t.sin_contestar() and self._ahora() - (t.fin or t.inicio) < ESPERA_RESPUESTA_S:
             self._paso(t, "nota", que="rellamada")
         self._nuevo(True)
+        self._previo.clear()
+
+    @_seguro
+    def previo(self, trozo: bytes, sample_rate: int = 16000) -> None:
+        """What the device heard before waking up, in pieces; an empty one is the end."""
+
+        if trozo:
+            if len(self._previo) < PREVIO_MAX_S * sample_rate * 2:
+                self._previo += trozo
+            return
+        t, audio = self._actual, bytes(self._previo)
+        self._previo.clear()
+        if t and t.despertada and audio and self.cuaderno.dias_audio > 0:
+            self.cuaderno.guardar_audio(t.id, audio, sample_rate, previo=True)
 
     @_seguro
     def empieza(self) -> None:
