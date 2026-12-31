@@ -203,6 +203,40 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.ia.dicho, self.textos(), list(c.MEMORIAS["pantalla"].hilo)), ([], [""], []))
         self.assertEqual(c.MEMORIAS["pantalla"].turno, 0)
 
+    async def test_lo_ajeno_tras_contestar_cierra_la_escucha(self):
+        cerrada = []
+        nota = ("developer", c.SIN_NOMBRE)
+        di = Decision(texto="Son las ocho")
+        self.monta(IA(["¿Qué hora es?", "Ya acabé", "Otra cosa"], [di, orden("ignorar"), di]), Hogar(), al_cerrar=lambda: cerrada.append(1))
+        await self.frase()
+        await self.acaba()
+        self.assertNotIn(nota, self.ia.entradas[0])
+        await self.frase()
+        await asyncio.sleep(FIN / 2)
+        await self.acaba()
+        self.assertEqual(self.ia.entradas[1][-2:], [nota, ("user", "Ya acabé")])
+        self.assertEqual(cerrada, [1])
+        await self.frase()  # until the device closes the microphone
+        await self.acaba()
+        self.assertEqual(len(self.ia.entradas), 2)
+        self.cerebro.despierta()
+        await self.frase()
+        await self.acaba()
+        self.assertNotIn(nota, self.ia.entradas[2])
+        self.assertEqual(len(self.ia.dicho), 2)
+
+    async def test_tras_una_pregunta_suya_o_un_alexa_lo_ajeno_no_cierra(self):
+        cerrada = []
+        self.monta(IA(["Enciende", "Oye, mamá"], [Decision(texto="¿Cuál?"), orden("ignorar")]), Hogar(), al_cerrar=lambda: cerrada.append(1))
+        await self.frase()
+        await self.acaba()
+        await self.frase()
+        await self.acaba()
+        self.monta(IA(["La tele"], [orden("ignorar")]), Hogar(), al_cerrar=lambda: cerrada.append(1))
+        await self.frase()
+        await self.acaba()
+        self.assertEqual(cerrada, [])
+
     async def test_ruido(self):
         for oido in ("", " . ", "Casa, lámpara, casa, lámpara, casa."):
             self.monta(IA([oido], [orden()]), Hogar())

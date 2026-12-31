@@ -102,6 +102,8 @@ class VaPipecatProtocol:
     only_noise: bool = False
     # a noise cut an answer that is on its way again
     answer_owed: bool = False
+    # nothing else is for the assistant until it is called again
+    deaf: bool = False
 
     def hello(self) -> str:
         """Return the server capability handshake."""
@@ -160,7 +162,7 @@ class VaPipecatProtocol:
             self.unheard_turns = 0
             self.user_speaking = False
             self.only_noise = False
-            self.answer_owed = False
+            self.answer_owed = self.deaf = False
             self.listen_until = self.clock() + WAKE_WINDOW_MS / 1000
             return "wake"
         if message_type == "interrupt":
@@ -265,6 +267,11 @@ class VaPipecatProtocol:
 
         self.answer_owed = True
 
+    def stop_listening(self) -> None:
+        """What is being said is not for the assistant: whatever comes next closes, also in the middle of a phrase."""
+
+        self.deaf = True
+
     def seconds_left(self) -> float:
         return self.listen_until - self.clock()
 
@@ -279,6 +286,9 @@ class VaPipecatProtocol:
 
         if message.get("label") != "rtvi-ai":
             return None
+
+        if self.deaf:
+            return self._close() if self.active else None
 
         message_type = str(message.get("type") or "")
         data = message.get("data")

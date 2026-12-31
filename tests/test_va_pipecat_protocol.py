@@ -48,6 +48,16 @@ class VaPipecatProtocolTests(unittest.TestCase):
         self.assertEqual(self.protocol.turn_id, 1)
         self.assertEqual(self.protocol.current_phase, "listening")
 
+    def test_talk_between_people_closes_even_in_the_middle_of_a_phrase(self):
+        self.protocol.client_action('{"type":"wake"}')
+        self.protocol.on_rtvi_message(self.rtvi("user-stopped-speaking"))
+        self.protocol.stop_listening()
+        closed = json.loads(self.protocol.on_rtvi_message(self.rtvi("user-started-speaking")))
+        self.assertEqual((closed["type"], closed["reason"], self.protocol.current_phase), ("interrupt", "stopped", "idle"))
+        self.assertIsNone(self.protocol.on_rtvi_message(self.rtvi("user-transcription", {"text": "", "final": True})))
+        self.protocol.client_action('{"type":"wake"}')
+        self.assertIsNotNone(self.protocol.on_rtvi_message(self.rtvi("user-started-speaking")))
+
     def test_pipeline_events_drive_deterministic_phases(self):
         self.protocol.client_action('{"type":"wake"}')
         thinking = json.loads(

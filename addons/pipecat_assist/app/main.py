@@ -5616,7 +5616,9 @@ async def _run_brain_session(
     vad = SileroVADAnalyzer(params=VADParams(confidence=0.7, start_secs=0.12, stop_secs=SILENCIO_CORTO_S, min_volume=0.02))
     apuntes = Apuntes(CUADERNO, aparato)
     firma, al_terminar = _brain_voiceprint(aparato)
-    cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes)
+    serializer = getattr(getattr(transport, "_params", None), "serializer", None)
+    al_cerrar = serializer.protocol.stop_listening if serializer is not None else None
+    cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes, al_cerrar=al_cerrar)
     salida = transport.output()
     send_ahead(salida)
     worker = PipelineWorker(
@@ -5625,7 +5627,6 @@ async def _run_brain_session(
         rtvi_observer_params=_rtvi_observer_params(),
         idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
     )
-    serializer = getattr(getattr(transport, "_params", None), "serializer", None)
     if serializer is not None:
         from pipecat.frames.frames import OutputTransportMessageUrgentFrame
 

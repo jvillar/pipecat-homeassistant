@@ -53,6 +53,11 @@ RENDIRSE_S = 8.0
 MEMORIA_S = 300.0
 MEMORIA_MAX = 40
 VUELTAS = 3  # ask for a piece of data, correct a name that was not right, and answer
+SIN_NOMBRE = (
+    "They have not said your name: this was picked up just after your last answer, while people may be talking among themselves. "
+    "Short answers, corrections, more details about the last thing, and orders or questions that you can deal with are for you. "
+    "Complaints, comments and talk between people are not, even if they could fit: ignore them."
+)
 SIN_CASA = "Sorry, that did not work."
 
 
@@ -98,6 +103,9 @@ class Memoria:
         if texto:
             self.hilo.append({"role": quien, "content": texto})
 
+    def pregunto(self) -> bool:
+        return bool(self.hilo) and self.hilo[-1]["role"] == "assistant" and self.hilo[-1]["content"].rstrip(' »"').endswith("?")
+
 
 # by device: the conversation survives a reconnection of its screen
 MEMORIAS: dict[str, Memoria] = {}
@@ -110,6 +118,7 @@ class Frase:
     firma: dict[str, Any] = field(default_factory=dict)
     anunciada: bool = False  # the device has been told that it is over
     voz: VozPreparada | None = None
+    sin_nombre: bool = False  # caught after an answer: nobody has called it
     mandada: bool = False  # it has begun to be obeyed: from here on, new words are another phrase
 
 
@@ -181,6 +190,7 @@ class Cerebro(FrameProcessor):
         firma: Callable[[bytes, int], dict[str, Any]] | None = None,
         al_terminar: Callable[[bytes, int, str, dict[str, Any]], None] | None = None,
         apuntes: Any = None,
+        al_cerrar: Callable[[], None] | None = None,
         reloj: Callable[[], float] = time.monotonic,
         plazos: tuple[float, float] = (AVISO_S, RENDIRSE_S),
         fin_de_frase: float = FIN_DE_FRASE_S,
@@ -189,6 +199,9 @@ class Cerebro(FrameProcessor):
         self._ia, self._casa, self._vad, self._aparato = ia, casa, vad, aparato
         self._firma, self._al_terminar, self._apuntes, self._reloj = firma, al_terminar, apuntes, reloj
         self._plazos, self._fin_de_frase = plazos, fin_de_frase
+        self._al_cerrar = al_cerrar
+        self._ha_contestado = False  # since it was last called
+        self._cerrada = False
         self._hz = 16000
         self._antes: deque[bytes] = deque()
         self._antes_bytes = 0
@@ -243,6 +256,7 @@ class Cerebro(FrameProcessor):
         """«Alexa»: whatever was going on is over."""
 
         self._olvida_la_frase()
+        self._ha_contestado = self._cerrada = False
         self._antes.clear()
         self._antes_bytes = 0
         self._suelta(self._prepara())
@@ -267,7 +281,7 @@ class Cerebro(FrameProcessor):
 
     async def _oye(self, audio: bytes) -> None:
         self._ultimo_audio = self._reloj()
-        if self._hablando:  # its own voice
+        if self._hablando or self._cerrada:  # its own voice, or what arrives until the device closes the microphone
             return
         estado = await self._vad.analyze_audio(audio)
         f = self._frase
@@ -294,7 +308,7 @@ class Cerebro(FrameProcessor):
                 f.anunciada = False
                 await self._anuncia(UserStartedSpeakingFrame())
             return
-        self._frase = Frase(bytearray(b"".join(self._antes)))
+        self._frase = Frase(bytearray(b"".join(self._antes)), sin_nombre=self._ha_contestado)
         if self._apuntes is not None:
             self._apuntes.empieza()
         await self._anuncia(UserStartedSpeakingFrame())
@@ -325,6 +339,17 @@ class Cerebro(FrameProcessor):
             t.cancel()
         self._frase = None
         self._con_voz = False
+
+    def _deja_de_escuchar(self) -> None:
+        """People are talking among themselves: what they say next is not for it either."""
+
+        if self._memoria().pregunto():  # it is still waiting for its answer
+            return
+        for t in self._atenciones - {asyncio.current_task()}:
+            t.cancel()
+        self._frase, self._con_voz, self._cerrada = None, False, True
+        if self._al_cerrar is not None:
+            self._al_cerrar()
 
     async def _anuncia(self, frame: Frame) -> None:
         await self.push_frame(frame)
@@ -387,7 +412,8 @@ class Cerebro(FrameProcessor):
         finally:
             contexto.cancel()
         memoria = self._memoria()
-        d = await self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*memoria.hilo, {"role": "user", "content": texto}], c["herramientas"])
+        nota = [{"role": "developer", "content": SIN_NOMBRE}] if f.sin_nombre else []
+        d = await self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*memoria.hilo, *nota, {"role": "user", "content": texto}], c["herramientas"])
         logger.info("Text engine {}: heard in {:.2f} s, decided in {:.2f} s", self._aparato, oido - t, self._reloj() - oido)
         propone = junta([str(a.get("decir") or "") for _, a in d.llamadas]) if d.llamadas else d.texto
         if propone:
@@ -415,6 +441,8 @@ class Cerebro(FrameProcessor):
                 self._apuntes.oye(texto)
                 self._apuntes.nota("ignorada", str(ignora.get("motivo") or ""))
             decidido = None
+            if f.sin_nombre:
+                self._deja_de_escuchar()
         await self._anuncia(TranscriptionFrame(texto if decidido else "", self._aparato, time_now_iso8601(), finalized=True))
         if not decidido:
             return
@@ -485,6 +513,7 @@ class Cerebro(FrameProcessor):
             await self.push_frame(TTSStoppedFrame())  # when it ends in the device, not when it has been sent
             entero = True
         finally:
+            self._ha_contestado = True
             sonado = 0.0 if self._suena_desde is None else self._reloj() - self._suena_desde
             self._hablando = False
             dicho = texto if entero else _hasta(texto, sonado, segundos)
