@@ -55,6 +55,8 @@ def resultado(t: Turno, ahora: float) -> str:
 
     if not t.texto:
         return "nadie" if ahora - max(t.inicio, t.fin or 0) > ESPERA_PETICION_S else "en_curso"
+    if any(p.get("que") == "ignorada" for p in t.pasos):
+        return "nadie"
     if any(p["tipo"] == "orden" and not p["ok"] for p in t.pasos):
         return "fallo"
     if t.respuesta or t.primera_voz:

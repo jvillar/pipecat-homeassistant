@@ -98,9 +98,11 @@ from app.audio_debug import (
     create_audio_debug_session,
     list_audio_recordings,
 )
+from app.cerebro import SILENCIO_CORTO_S, Casa, Cerebro
+from app.cerebro_openai import OpenAI
 from app.area_satelite import aparato_de_sesion, area_del_aparato, instrucciones_con_habitacion
 from app.corte import CorteConVozConocida
-from app.huella import AnilloDeAudio, GrabadorDeAnillo, HablanteDeSesion, Huellas, seguir_hablantes
+from app.huella import DESCONOCIDA, AnilloDeAudio, GrabadorDeAnillo, HablanteDeSesion, Huellas, seguir_hablantes
 from app.oido import OidoDeSesion
 from app.registro_conversacion import Vigia, registrar_conversacion
 from app.cuaderno import Apuntes, Cuaderno
@@ -4642,6 +4644,8 @@ def _step_voice(step, integration: IntegrationConfig | None, fallback: str = "")
 
 
 def _runtime_mode(flow: FlowConfig, provider_kind: str | None = None) -> str:
+    if flow.mode == "brain":
+        return "brain"
     if flow.mode == "composed" or flow.mode == "classic":
         return "composed"
     if flow.pipeline_template in {
@@ -4674,6 +4678,13 @@ def _runtime_flow_errors(config: RuntimeConfig, flow: FlowConfig) -> list[str]:
     model_integration = config.model_integration(flow)
     provider_kind = model_integration.kind if model_integration else flow.provider_id
     runtime_mode = _runtime_mode(flow, provider_kind)
+
+    if runtime_mode == "brain":
+        if provider_kind != "openai" or not model_integration:
+            errors.append("The text engine needs the OpenAI integration.")
+        elif not (model_integration.api_key or model_integration.base_url or config.openai_api_key):
+            errors.append(f"{model_integration.name} is missing its API key.")
+        return errors
 
     if runtime_mode == "s2s":
         if provider_kind not in S2S_PROVIDER_KINDS:
@@ -5554,6 +5565,91 @@ def _flow_node_configs(flow: FlowConfig, bridge: CombinedMCPBridge | None):
     return by_id.get(initial_id) or next(iter(by_id.values()), None)
 
 
+def _brain_voiceprint(aparato: str):
+    """Who speaks, for the text engine, and what to keep of each phrase once it is over."""
+
+    def firma(audio: bytes, sample_rate: int) -> dict[str, Any]:
+        if len(audio) < sample_rate * 2 * 0.3:
+            return dict(DESCONOCIDA)
+        try:
+            return HUELLAS.identificar(HUELLAS.huella(audio, sample_rate))
+        except Exception as err:  # a missing model must not break the conversation
+            logger.warning("Voiceprint failed: {}", err)
+            return dict(DESCONOCIDA)
+
+    def al_terminar(audio: bytes, sample_rate: int, texto: str, quien: dict[str, Any]) -> None:
+        try:
+            if alta := HUELLAS.alta_pendiente(aparato):
+                HUELLAS.aprender(alta, HUELLAS.huella(audio, sample_rate))
+                HUELLAS.alta_hecha(aparato)
+                logger.info("Speaker {}: enrolled a turn for {}", aparato, alta)
+            HUELLAS.limpiar_turnos()
+            HUELLAS.guardar_turno(audio, sample_rate, {"aparato": aparato, "texto": texto, "similitudes": {}, **quien})
+        except Exception as err:
+            logger.warning("Could not keep the turn recording: {}", err)
+
+    return firma, al_terminar
+
+
+async def _run_brain_session(
+    transport: BaseTransport, runner_args: RunnerArguments, config: RuntimeConfig, flow: FlowConfig
+):
+    """A satellite with the text engine: Home Assistant says how to answer and obeys (app/cerebro.py)."""
+
+    from pipecat.audio.vad.silero import SileroVADAnalyzer
+    from pipecat.audio.vad.vad_analyzer import VADParams
+
+    integration = _require_integration(config.model_integration(flow), "OpenAI")
+    aparato = aparato_de_sesion(_session_client_id(runner_args, flow))
+    ia = OpenAI(
+        _openai_api_key(integration, "text engine", config.openai_api_key),
+        base_url=_openai_base_url(integration),
+        modelo=flow.model,
+        modelo_oido=flow.transcription_model,
+        modelo_voz=integration.default_tts_model or DEFAULT_OPENAI_TTS_MODEL,
+        voz=flow.voice,
+        idioma=flow.language or "",
+        esfuerzo=flow.reasoning_effort or "low",
+        rapido=flow.fast_service,
+    )
+    casa = Casa(f"{SUPERVISOR_URL}/core/api/", os.getenv("SUPERVISOR_TOKEN", ""), aparato)
+    vad = SileroVADAnalyzer(params=VADParams(confidence=0.7, start_secs=0.12, stop_secs=SILENCIO_CORTO_S, min_volume=0.02))
+    apuntes = Apuntes(CUADERNO, aparato)
+    firma, al_terminar = _brain_voiceprint(aparato)
+    cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes)
+    worker = PipelineWorker(
+        Pipeline([transport.input(), Vigia(apuntes), cerebro, transport.output()]),
+        params=PipelineParams(enable_metrics=False),
+        rtvi_observer_params=_rtvi_observer_params(),
+        idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
+    )
+    serializer = getattr(getattr(transport, "_params", None), "serializer", None)
+    if serializer is not None:
+        from pipecat.frames.frames import OutputTransportMessageUrgentFrame
+
+        def despierta() -> None:
+            apuntes.despierta()
+            cerebro.despierta()
+
+        serializer.on_wake = despierta
+        serializer.on_pre_wake_audio = apuntes.previo
+        serializer.send_later = lambda message: worker.queue_frame(OutputTransportMessageUrgentFrame(message=message))
+
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(transport, client):
+        logger.info("Client disconnected from flow {}", flow.id)
+        await worker.cancel()
+
+    logger.info("Starting text engine {} + {} for flow {}", flow.transcription_model, flow.model, flow.id)
+    apuntes.abre()
+    try:
+        runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
+        await runner.add_workers(worker)
+        await runner.run()
+    finally:
+        apuntes.cierra()
+
+
 async def run_bot(
     transport: BaseTransport,
     runner_args: RunnerArguments,
@@ -5563,6 +5659,8 @@ async def run_bot(
 ):
     """Run one Pipecat session."""
 
+    if flow.mode == "brain":
+        return await _run_brain_session(transport, runner_args, config, flow)
     servers = config.enabled_mcp_servers(mcp_token) if flow.mcp_enabled else []
     if not servers:
         return await _run_bot_session(transport, runner_args, config, flow)

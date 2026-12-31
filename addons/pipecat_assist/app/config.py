@@ -525,7 +525,8 @@ class FlowConfig(BaseModel):
     id: str = "home-default"
     name: str = "Gemini Live Home Assistant"
     enabled: bool = True
-    mode: Literal["realtime", "composed", "classic", "text"] = "realtime"
+    # «brain»: hears, thinks and speaks in three steps, and Home Assistant says how and obeys (app/cerebro.py)
+    mode: Literal["realtime", "composed", "classic", "text", "brain"] = "realtime"
     pipeline_template: Literal[
         "realtime_home",
         "gemini_live_home",
@@ -555,6 +556,7 @@ class FlowConfig(BaseModel):
     interrupt_response: bool = False
     max_output_tokens: int | None = Field(default=None, ge=1, le=4096)
     reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = None
+    fast_service: bool = False
     mcp_enabled: bool = True
     mcp_tool_allowlist: list[str] = Field(default_factory=list)
     # Home Assistant's own Assist prompt (rules and a list of every exposed entity); a flow with its own
@@ -895,7 +897,7 @@ def _flow_output_step(flow: FlowConfig) -> PipelineStepConfig | None:
 def _repair_flow_provider_model(config: RuntimeConfig, flow: FlowConfig) -> bool:
     """Clear stale cross-provider realtime settings left by older UI template switches."""
 
-    if flow.mode in {"composed", "classic"}:
+    if flow.mode in {"composed", "classic", "brain"}:
         return False
 
     model_step = flow.model_step()
