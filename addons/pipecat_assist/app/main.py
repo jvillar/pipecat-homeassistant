@@ -125,7 +125,7 @@ from app.openai_endpoint import (
     openai_realtime_url as _openai_realtime_url,
 )
 from app.text_agent import run_text_conversation
-from app.va_pipecat import websocket_transport_params
+from app.va_pipecat import send_ahead, websocket_transport_params
 from app.va_pipecat_protocol import VaPipecatProtocol
 from app.web_search_tool import run_gemini_web_search, run_openai_web_search, web_search_schema
 
@@ -5617,8 +5617,10 @@ async def _run_brain_session(
     apuntes = Apuntes(CUADERNO, aparato)
     firma, al_terminar = _brain_voiceprint(aparato)
     cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes)
+    salida = transport.output()
+    send_ahead(salida)
     worker = PipelineWorker(
-        Pipeline([transport.input(), Vigia(apuntes), cerebro, transport.output()]),
+        Pipeline([transport.input(), Vigia(apuntes), cerebro, salida]),
         params=PipelineParams(enable_metrics=False),
         rtvi_observer_params=_rtvi_observer_params(),
         idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,

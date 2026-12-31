@@ -479,9 +479,9 @@ class Cerebro(FrameProcessor):
                 if not segundos:  # at least something sounds: silence would look like it had not heard
                     segundos = 0.3
                     await self.push_frame(TTSAudioRawFrame(pitido(330) + pitido(260), MUESTRAS_VOZ, 1))
-            await self.push_frame(TTSStoppedFrame())
             empezo = self._suena_desde if self._suena_desde is not None else self._reloj()
             await asyncio.sleep(max(0.0, empezo + segundos - self._reloj()))
+            await self.push_frame(TTSStoppedFrame())  # when it ends in the device, not when it has been sent
             entero = True
         finally:
             sonado = 0.0 if self._suena_desde is None else self._reloj() - self._suena_desde

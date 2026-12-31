@@ -301,7 +301,8 @@ class VaPipecatProtocol:
             self.assistant_text = ""
             self.assistant_emitted_text = ""
             self.assistant_priority = 0
-            return self.phase_message("listening")
+            # said even if it was already listening: the device closes the follow-up window unless told that someone speaks
+            return self.phase_message("listening", heard=True)
 
         if message_type in {"user-stopped-speaking", "vad-user-stopped-speaking"}:
             self.user_speaking = False

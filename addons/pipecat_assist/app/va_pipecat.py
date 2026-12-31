@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -181,6 +182,20 @@ def _is_wordless(message: Any) -> bool:
         return False
     data = message.get("data") or {}
     return bool(data.get("final")) and not any(ch.isalnum() for ch in str(data.get("text") or ""))
+
+
+def send_ahead(output: Any, seconds: float = 1.5) -> None:
+    """Keep the device this many seconds of speech ahead, so that a late network is not heard as a cut.
+
+    Below pipecat's three seconds without audio, after which it takes the answer as finished.
+    """
+
+    async def wait() -> None:
+        now = time.monotonic()
+        output._next_send_time = max(now, output._next_send_time) + output._send_interval
+        await asyncio.sleep(max(0.0, output._next_send_time - now - seconds))
+
+    output._write_audio_sleep = wait
 
 
 def websocket_transport_params(
