@@ -24,6 +24,17 @@ class AdelantoTests(unittest.IsolatedAsyncioTestCase):
             await salida._write_audio_sleep()
         self.assertAlmostEqual(time.monotonic() - empieza, 0.2, delta=0.08)
 
+    async def test_pasado_medio_segundo_va_al_doble_y_no_todo_junto(self):
+        salida = types.SimpleNamespace(_next_send_time=0, _send_interval=0.04)
+        send_ahead(salida)
+        empieza = time.monotonic()
+        for _ in range(12):
+            await salida._write_audio_sleep()
+        self.assertLess(time.monotonic() - empieza, 0.1)
+        for _ in range(10):
+            await salida._write_audio_sleep()
+        self.assertAlmostEqual(time.monotonic() - empieza, 0.2, delta=0.08)
+
     async def test_tras_un_silencio_vuelve_a_adelantarse(self):
         salida = types.SimpleNamespace(_next_send_time=0, _send_interval=0.04)
         send_ahead(salida, 0.2)

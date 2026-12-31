@@ -187,13 +187,15 @@ def _is_wordless(message: Any) -> bool:
 def send_ahead(output: Any, seconds: float = 1.5) -> None:
     """Keep the device this many seconds of speech ahead, so that a late network is not heard as a cut.
 
-    Below pipecat's three seconds without audio, after which it takes the answer as finished.
+    Below pipecat's three seconds without audio, after which it takes the answer as finished. Only the first half second
+    goes at once and the rest at twice the speed: a small device that gets it all together may crackle.
     """
 
     async def wait() -> None:
         now = time.monotonic()
         output._next_send_time = max(now, output._next_send_time) + output._send_interval
-        await asyncio.sleep(max(0.0, output._next_send_time - now - seconds))
+        ahead = output._next_send_time - now
+        await asyncio.sleep(max(0.0 if ahead <= 0.5 else output._send_interval / 2, ahead - seconds))
 
     output._write_audio_sleep = wait
 
