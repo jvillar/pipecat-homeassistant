@@ -46,6 +46,7 @@ SILENCIO_CORTO_S = 0.2  # the detector's own silence: here the early work starts
 FIN_DE_FRASE_S = 0.9  # measured with recordings: people stop 0.8 s in the middle of a request
 ANTES_S = 0.8  # what is kept from before the detector noticed the voice
 FRASE_MAX_S = 20.0
+ARRANQUE_S = 0.4  # of speech in hand before the first word sounds
 SIN_AUDIO_S = 0.8  # the device closed the microphone in the middle of a phrase
 AVISO_S = 2.5
 RENDIRSE_S = 8.0
@@ -471,7 +472,7 @@ class Cerebro(FrameProcessor):
             await self.push_frame(TTSTextFrame(texto, "sentence"))
             try:
                 voz = preparada.suena() if preparada and preparada.texto == texto else self._ia.habla(texto, self._estilo)
-                async for trozo in voz:
+                async for trozo in _con_arranque(voz):
                     segundos += len(trozo) / 2 / MUESTRAS_VOZ
                     await self.push_frame(TTSAudioRawFrame(trozo, MUESTRAS_VOZ, 1))
             except Exception as err:
@@ -492,6 +493,22 @@ class Cerebro(FrameProcessor):
                 memoria.apunta("assistant", dicho if entero else f"{dicho}…")
             if self._apuntes is not None:
                 self._apuntes.dice(dicho, not entero)
+
+
+async def _con_arranque(voz: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+    """The service sends a crumb of speech and then pauses: nothing is let out until there is enough to cover it."""
+
+    junto: bytes | None = b""
+    async for trozo in voz:
+        if junto is None:
+            yield trozo
+        else:
+            junto += trozo
+            if len(junto) >= ARRANQUE_S * 2 * MUESTRAS_VOZ:
+                yield junto
+                junto = None
+    if junto:
+        yield junto
 
 
 def _hasta(texto: str, sonado: float, segundos: float) -> str:

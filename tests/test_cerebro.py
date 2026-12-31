@@ -339,6 +339,21 @@ class CasaTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class ArranqueTests(unittest.IsolatedAsyncioTestCase):
+    async def salen(self, *tamanos):
+        async def voz():
+            for n in tamanos:
+                yield bytes(n)
+
+        return [len(x) async for x in c._con_arranque(voz())]
+
+    async def test_no_suelta_la_primera_migaja_sola(self):
+        self.assertEqual(await self.salen(4800, 9600, 9600, 960), [24000, 960])
+
+    async def test_una_respuesta_cortisima_suena_entera(self):
+        self.assertEqual(await self.salen(4800, 960), [5760])
+
+
 class OpenAITests(unittest.IsolatedAsyncioTestCase):
     def cliente(self, contesta, **mas):
         self.pedido = []
