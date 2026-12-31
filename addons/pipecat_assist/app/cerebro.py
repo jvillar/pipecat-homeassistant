@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import json
 import math
 import time
 from collections import deque
@@ -50,7 +51,7 @@ AVISO_S = 2.5
 RENDIRSE_S = 8.0
 MEMORIA_S = 300.0
 MEMORIA_MAX = 40
-VUELTAS = 2
+VUELTAS = 3  # ask for a piece of data, correct a name that was not right, and answer
 SIN_CASA = "Sorry, that did not work."
 
 
@@ -137,6 +138,13 @@ class VozPreparada:
 
     def tira(self) -> None:
         self._tarea.cancel()
+
+
+def consulta(clave: str, herramienta: str, argumentos: dict[str, Any], resultado: str) -> list[dict[str, str]]:
+    return [
+        {"type": "function_call", "call_id": clave, "name": herramienta, "arguments": json.dumps(argumentos, ensure_ascii=False)},
+        {"type": "function_call_output", "call_id": clave, "output": resultado},
+    ]
 
 
 def junta(dichos: list[str]) -> str:
@@ -420,6 +428,8 @@ class Cerebro(FrameProcessor):
     async def _obedece(self, f: Frase, memoria: Memoria, contexto: dict[str, Any], d: Any) -> str:
         """What there is to say once everything asked for has been done."""
 
+        # within the phrase, each result goes with its call: as a loose note it does not see that it already has the answer
+        antes, consultas = list(memoria.hilo), []
         for vuelta in range(VUELTAS):
             dichos, falta = [], False
             for herramienta, argumentos in d.llamadas:
@@ -431,6 +441,7 @@ class Cerebro(FrameProcessor):
                 if self._apuntes is not None:
                     self._apuntes.orden(herramienta, argumentos, True, dato or r["hecho"], self._reloj() - t)
                 memoria.apunta("developer", dato or r["hecho"])
+                consultas += consulta(f"c{len(consultas)}", herramienta, argumentos, dato or r["hecho"])
                 falta = falta or bool(dato)
                 dichos.append(r["decir"])
             if not falta:
@@ -440,7 +451,7 @@ class Cerebro(FrameProcessor):
                 break
             c = self._aprende(await self._casa.contexto(self._quien(f)))
             d = await asyncio.wait_for(
-                self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", list(memoria.hilo), c["herramientas"]), self._plazos[1]
+                self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*antes, *consultas], c["herramientas"]), self._plazos[1]
             )
         return self._frases.get("fallo") or SIN_CASA
 

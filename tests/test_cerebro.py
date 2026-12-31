@@ -61,7 +61,7 @@ class IA:
         return oido
 
     async def decide(self, instrucciones, conversacion, herramientas):
-        self.entradas.append([(x["role"], x["content"]) for x in conversacion])
+        self.entradas.append([(x.get("role") or x["type"], x.get("content") or x.get("output") or x["name"]) for x in conversacion])
         self.instrucciones.append(instrucciones)
         r = self.a_decidir.pop(0) if len(self.a_decidir) > 1 else self.a_decidir[0]
         if isinstance(r, Exception):
@@ -247,18 +247,22 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
         await self.acaba()
         self.assertEqual(len(self.ia.audios), 1)
 
-    async def test_un_dato_da_otra_vuelta_y_no_mas_de_dos(self):
+    async def test_un_dato_da_otra_vuelta_y_no_sin_fin(self):
         dato = {"decir": "", "hecho": "gasto", "dato": "Ayer 12 kWh"}
         self.monta(IA(["¿Cuánto gasté?"], [orden("historial"), Decision(texto="Doce")]), Hogar([dato]))
         await self.frase()
         await self.acaba()
         self.assertEqual(self.ia.dicho, ["Doce"])
-        self.assertEqual(self.ia.entradas[1][-1], ("developer", "Ayer 12 kWh"))
+        self.assertEqual(
+            self.ia.entradas[1],
+            [("user", "¿Cuánto gasté?"), ("function_call", "historial"), ("function_call_output", "Ayer 12 kWh")],
+        )
+        self.assertEqual(c.MEMORIAS["pantalla"].hilo[1], {"role": "developer", "content": "Ayer 12 kWh"})
         c.MEMORIAS.clear()
         self.monta(IA(["¿Cuánto gasté?"], [orden("historial")]), Hogar([dato, dato, dato]))
         await self.frase()
         await self.acaba()
-        self.assertEqual((len(self.casa.mandado), self.ia.dicho), (2, ["Repite"]))
+        self.assertEqual((len(self.casa.mandado), self.ia.dicho), (c.VUELTAS, ["Repite"]))
 
     async def test_si_algo_falla_lo_dice_y_no_ordena_despues(self):
         self.monta(IA(["Hola"], [PeticionRechazada("500")]), Hogar())
