@@ -59,7 +59,8 @@ class Casa:
     """What Home Assistant tells and does, through the two actions of its integration."""
 
     def __init__(self, url: str, token: str, pantalla: str, transport: httpx.AsyncBaseTransport | None = None):
-        self._pantalla = pantalla
+        # sessions are named after a Home Assistant action, which has no hyphens; ESPHome names have no underscores
+        self._pantalla = pantalla.replace("_", "-")
         self._http = httpx.AsyncClient(
             base_url=url, headers={"Authorization": f"Bearer {token}"}, timeout=httpx.Timeout(12.0, connect=3.0), transport=transport
         )

@@ -322,6 +322,23 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(guardado[0][2:], ("Hola", {"persona": "Ana", "seguridad": seguridad}))
 
 
+class CasaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pregunta_por_la_pantalla_con_su_nombre_y_saca_la_respuesta(self):
+        pedido = []
+
+        def hace(request):
+            pedido.append((request.url.path, request.url.query, json.loads(request.content)))
+            return httpx.Response(200, json={"changed_states": [], "service_response": {"decir": "Hecho"}})
+
+        casa = c.Casa("http://ha/core/api/", "llave", "pantalla_cocina", transport=httpx.MockTransport(hace))
+        self.assertEqual(await casa.actua("actuar", {"a": 1}, "Ana", 3), {"decir": "Hecho"})
+        self.assertEqual(
+            pedido,
+            [("/core/api/services/pantallas/voz_actuar", b"return_response",
+              {"pantalla": "pantalla-cocina", "herramienta": "actuar", "argumentos": {"a": 1}, "habla": "Ana", "turno": 3})],
+        )
+
+
 class OpenAITests(unittest.IsolatedAsyncioTestCase):
     def cliente(self, contesta, **mas):
         self.pedido = []
