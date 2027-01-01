@@ -333,6 +333,22 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
         await self.oye(*[VOZ] * int(c.FRASE_MAX_S * 100 + 5))
         self.assertIsNotNone(self.cerebro._frase.callado)
 
+    async def test_quien_no_para_de_hablar_no_la_tiene_escuchando(self):
+        for llamada, tope in ((True, c.FRASE_MAX_S), (False, c.FRASE_SIN_NOMBRE_MAX_S)):
+            self.monta(IA(["Y luego fuimos a cenar"], [orden("ignorar", motivo="charla")]), Hogar())
+            self.cerebro._ha_contestado = not llamada
+            await self.oye(*[VOZ] * int(tope * 100 - 20))
+            self.assertIsNone(self.cerebro._frase.callado)
+            await self.oye(*[VOZ] * 40)
+            frase = self.cerebro._frase
+            self.assertIsNotNone(frase.callado)
+            largo = len(frase.audio)
+            await self.oye(*[VOZ] * 200)  # goes on without a pause: what was heard is settled, not started again
+            self.assertEqual(len(frase.audio), largo)
+            await self.acaba()
+            self.assertEqual(len(self.ia.audios), 1)
+            self.assertEqual(self.cerebro._cerrada, not llamada)
+
     async def test_la_memoria_caduca(self):
         ahora = [1000.0]
         m = c.Memoria()

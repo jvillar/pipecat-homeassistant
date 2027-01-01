@@ -46,6 +46,7 @@ SILENCIO_CORTO_S = 0.2  # the detector's own silence: here the early work starts
 FIN_DE_FRASE_S = 0.9  # measured with recordings: people stop 0.8 s in the middle of a request
 ANTES_S = 0.8  # what is kept from before the detector noticed the voice
 FRASE_MAX_S = 20.0
+FRASE_SIN_NOMBRE_MAX_S = 8.0  # nobody has called it: people chatting would keep it listening
 ARRANQUE_S = 0.4  # of speech in hand before the first word sounds
 SIN_AUDIO_S = 2.5  # longer than a network hiccup: the device closed the microphone in the middle of a phrase
 AVISO_S = 2.5
@@ -127,6 +128,7 @@ class Frase:
     anunciada: bool = False  # the device has been told that it is over
     voz: VozPreparada | None = None
     sin_nombre: bool = False  # caught after an answer: nobody has called it
+    llena: bool = False  # as long as a phrase can be: what comes next is not added
     mandada: bool = False  # it has begun to be obeyed: from here on, new words are another phrase
 
 
@@ -293,7 +295,7 @@ class Cerebro(FrameProcessor):
             return
         estado = await self._vad.analyze_audio(audio)
         f = self._frase
-        if f and not f.mandada:
+        if f and not f.mandada and not f.llena:
             f.audio += audio
         self._antes.append(audio)
         self._antes_bytes += len(audio)
@@ -304,11 +306,15 @@ class Cerebro(FrameProcessor):
             await self._empieza()
         elif estado == VADState.QUIET and self._con_voz:
             await self._calla()
-        elif self._con_voz and f and not f.mandada and len(f.audio) > FRASE_MAX_S * self._hz * 2:
-            await self._calla()
+        elif self._con_voz and f and not f.mandada and not f.llena:
+            if len(f.audio) > (FRASE_SIN_NOMBRE_MAX_S if f.sin_nombre else FRASE_MAX_S) * self._hz * 2:
+                f.llena = True
+                self._atiendela(f, self._reloj() - self._fin_de_frase)  # no silence to wait for
 
     async def _empieza(self) -> None:
         f = self._frase
+        if f and f.llena and not f.mandada:
+            return
         if f and not f.mandada:  # it was only a pause: everything thought so far is thrown away
             self._deja_de_pensar()
             f.callado = None
@@ -324,9 +330,11 @@ class Cerebro(FrameProcessor):
     async def _calla(self) -> None:
         self._con_voz = False
         f = self._frase
-        if not f or f.mandada:
-            return
-        f.callado = self._reloj() - SILENCIO_CORTO_S
+        if f and not f.mandada and not f.llena:
+            self._atiendela(f, self._reloj() - SILENCIO_CORTO_S)
+
+    def _atiendela(self, f: Frase, callado: float) -> None:
+        f.callado = callado
         anteriores = [t for t in self._atenciones if not t.done()]
         self._piensa = asyncio.create_task(self._atiende(f, anteriores))
         self._atenciones.add(self._piensa)
