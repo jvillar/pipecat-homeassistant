@@ -23,6 +23,7 @@ from pipecat.frames.frames import (  # noqa: E402
     InputAudioRawFrame,
     InterruptionFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
     TTSTextFrame,
@@ -352,7 +353,7 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.cerebro._cerrada, not llamada)
 
     async def test_dos_voces_a_la_vez_no_se_recortan(self):
-        for entra, sale in ((1000, 4000), (16000, 32000)):
+        for entra, sale in ((1000, 16000), (16000, 32000)):
             x = np.frombuffer(c.a_tope(np.array([entra, -entra // 2, 0], dtype=np.int16).tobytes()), dtype=np.int16)
             self.assertEqual(list(x), [sale, -sale // 2, 0])
         self.assertEqual(c.a_tope(b""), b"")
@@ -386,6 +387,14 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             await self.acaba()
             self.assertEqual(self.casa.habla, [dicho])
             self.assertEqual(guardado[0][2:], ("Hola", {"persona": "Ana", "seguridad": seguridad}))
+
+    async def test_la_pantalla_sabe_quien_cree_que_habla(self):
+        for seguridad, parecido, dice in (("segura", 0.834, "Ana, 83 %"), ("dudosa", 0.43, "¿Ana?, 43 %"), ("desconocida", -0.1, "No te conozco la voz, 0 %")):
+            firma = {"persona": "Ana", "seguridad": seguridad, "similitudes": {"Ana": parecido, "Luis": -0.2}}
+            self.monta(IA(["Hola"], [Decision(texto="Hola")]), Hogar(), firma=lambda a, hz, f=firma: dict(f))
+            await self.frase()
+            await self.acaba()
+            self.assertEqual([f.message["data"]["text"] for f in self.salen if isinstance(f, OutputTransportMessageUrgentFrame)], [dice])
 
     # talking over the answer: each voice is the value of its samples, and its voiceprint a direction
 

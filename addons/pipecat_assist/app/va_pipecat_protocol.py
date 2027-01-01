@@ -318,6 +318,9 @@ class VaPipecatProtocol:
             self.user_speaking = False
             return self.phase_message("thinking")
 
+        if message_type == "user-identity":  # who is speaking, ready to be read on the screen
+            return self.transcript_message("speaker", str(data.get("text") or ""), True)
+
         if message_type == "user-transcription":
             self.user_text = _merge_stream_text(
                 self.user_text, str(data.get("text") or "")

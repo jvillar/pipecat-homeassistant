@@ -39,7 +39,7 @@ class PanelTests(unittest.TestCase):
         self.a.empieza()
         self.t += 2
         self.a.termina()
-        self.a.quien({"persona": "Ana", "seguridad": "segura"}, b"\1\0" * 1600)
+        self.a.quien({"persona": "Ana", "seguridad": "segura", "similitudes": {"Ana": 0.81}}, b"\1\0" * 1600)
         self.a.oye(texto)
         if orden:
             self.a.orden(*orden)
@@ -54,7 +54,7 @@ class PanelTests(unittest.TestCase):
     def test_the_story_of_a_good_request(self):
         self.pide("Apaga la sala", "Hecho.", ("HassTurnOff", {"area": "Sala"}, True, "{}", 0.2))
         (f,) = self.turnos()
-        self.assertEqual((f["aparato"], f["quien"], f["resultado"], f["tardo"]), ("Sala", "Ana", "bien", 1.5))
+        self.assertEqual((f["aparato"], f["quien"], f["resultado"], f["tardo"]), ("Sala", "Ana (81 %)", "bien", 1.5))
         t = self.web.get(f"/api/panel/turnos/{f['id']}").json()
         self.assertEqual([p["texto"] for p in t["pasos"]],
                          ["Oye «Alexa».", "Terminas de hablar.", "Apaga: Sala.", "Empieza a contestar."])

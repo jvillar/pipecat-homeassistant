@@ -25,7 +25,7 @@ PREVIO_MAX_S = 5
 
 COLUMNAS = (
     "aparato", "inicio", "fin", "texto", "persona", "seguridad", "respuesta", "primera_voz", "cortada", "despertada",
-    "marcada", "audio", "pasos",
+    "marcada", "audio", "pasos", "parecido",
 )
 
 
@@ -44,6 +44,7 @@ class Turno:
     despertada: bool = False
     marcada: bool = False
     audio: bool = False
+    parecido: float | None = None  # to the person, or to whoever it sounds most like
     pasos: list[dict[str, Any]] = field(default_factory=list)
 
     def sin_contestar(self) -> bool:
@@ -88,8 +89,10 @@ class Cuaderno:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS turnos (id INTEGER PRIMARY KEY AUTOINCREMENT, aparato TEXT, inicio REAL,"
                 " fin REAL, texto TEXT, persona TEXT, seguridad TEXT, respuesta TEXT, primera_voz REAL, cortada INTEGER,"
-                " despertada INTEGER, marcada INTEGER, audio INTEGER, pasos TEXT)"
+                " despertada INTEGER, marcada INTEGER, audio INTEGER, pasos TEXT, parecido REAL)"
             )
+            if "parecido" not in {f["name"] for f in db.execute("PRAGMA table_info(turnos)")}:
+                db.execute("ALTER TABLE turnos ADD COLUMN parecido REAL")
             db.execute("CREATE INDEX IF NOT EXISTS turnos_inicio ON turnos (inicio)")
             db.execute("CREATE TABLE IF NOT EXISTS conexiones (aparato TEXT, t REAL, abierta INTEGER)")
             self._abierta = db
@@ -274,6 +277,7 @@ class Apuntes:
         if not t:
             return
         t.persona, t.seguridad = quien.get("persona", ""), quien.get("seguridad", "")
+        t.parecido = max((quien.get("similitudes") or {}).values(), default=None)
         if audio and self.cuaderno.dias_audio > 0:
             self.cuaderno.guardar_audio(t.id, audio, sample_rate)
             t.audio = True

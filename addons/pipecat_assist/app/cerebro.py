@@ -29,6 +29,7 @@ from pipecat.frames.frames import (
     InputAudioRawFrame,
     InterruptionFrame,
     OutputAudioRawFrame,
+    OutputTransportMessageUrgentFrame,
     StartFrame,
     TranscriptionFrame,
     TTSAudioRawFrame,
@@ -45,7 +46,7 @@ DOMINIO = "pantallas"
 MUESTRAS_VOZ = 24000
 SILENCIO_CORTO_S = 0.2  # the detector's own silence: here the early work starts
 FIN_DE_FRASE_S = 0.9  # measured with recordings: people stop 0.8 s in the middle of a request
-GANANCIA = 4  # the device sends the microphone as it is, so that two voices at once fit: a person one metre away is faint
+GANANCIA = 16  # the device sends the microphone as it is, so that two voices at once fit: a person one metre away is faint
 ANTES_S = 0.8  # what is kept from before the detector noticed the voice
 FRASE_MAX_S = 20.0
 FRASE_SIN_NOMBRE_MAX_S = 8.0  # nobody has called it: people chatting would keep it listening
@@ -204,6 +205,17 @@ def a_tope(audio: bytes, ganancia: float = GANANCIA) -> bytes:
     x = np.frombuffer(audio, dtype=np.int16).astype(np.float32)
     pico = float(np.abs(x).max()) if len(x) else 0.0
     return (x * min(ganancia, 32000.0 / max(pico, 1.0))).astype(np.int16).tobytes()
+
+
+def quien_habla(firma: dict[str, Any]) -> str:
+    """«Ana, 83 %»: how much the voice sounds like that of the closest person. Nothing if nobody is enrolled."""
+
+    similitudes = firma.get("similitudes") or {}
+    if not similitudes:
+        return ""
+    persona, parecido = max(similitudes.items(), key=lambda x: x[1])
+    nombre = {"segura": persona, "dudosa": f"¿{persona}?"}.get(firma.get("seguridad", ""), "No te conozco la voz")
+    return f"{nombre}, {max(0, round(parecido * 100))} %"
 
 
 def es_ruido(texto: str, palabras: list[str]) -> bool:
@@ -583,6 +595,9 @@ class Cerebro(FrameProcessor):
         if not decidido:
             return
         logger.info("Conversation {} user: {}", self._aparato, texto)
+        if habla := quien_habla(f.firma):
+            mensaje = {"label": "rtvi-ai", "type": "user-identity", "data": {"text": habla}}
+            await self.push_frame(OutputTransportMessageUrgentFrame(message=mensaje))
         if f.huella is not None and not f.cortando:  # over its answer there are two voices
             self._voces.append(f.huella)
             if f.firma.get("persona"):

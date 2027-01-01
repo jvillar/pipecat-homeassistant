@@ -33,6 +33,11 @@ class VaPipecatProtocolTests(unittest.TestCase):
             message["data"] = data
         return message
 
+    def test_who_speaks_reaches_the_device_without_touching_the_turn(self):
+        wire = json.loads(self.protocol.on_rtvi_message(self.rtvi("user-identity", {"text": "Ana, 83 %"})))
+        self.assertEqual((wire["type"], wire["role"], base64.b64decode(wire["text_b64"]).decode()), ("transcript", "speaker", "Ana, 83 %"))
+        self.assertNotIn("phase", wire)
+
     def test_hello_describes_the_pcm_contract(self):
         hello = json.loads(self.protocol.hello())
         self.assertEqual(hello["protocol"], PROTOCOL_NAME)

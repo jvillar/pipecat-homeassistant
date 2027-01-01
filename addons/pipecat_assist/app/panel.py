@@ -68,9 +68,8 @@ def contar_orden(nombre: str, args: dict[str, Any]) -> str:
 
 
 def quien(t: Turno) -> str:
-    if not t.persona:
-        return "Voz sin reconocer"
-    return t.persona if t.seguridad == "segura" else f"{t.persona}, sin estar segura"
+    nombre = "Voz sin reconocer" if not t.persona else t.persona if t.seguridad == "segura" else f"¿{t.persona}?"
+    return nombre if t.parecido is None else f"{nombre} ({max(0, round(t.parecido * 100))} %)"
 
 
 def pasos(t: Turno) -> list[dict[str, Any]]:
