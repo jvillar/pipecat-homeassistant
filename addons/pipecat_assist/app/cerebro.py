@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import array
 import asyncio
+import difflib
 import json
 import math
 import time
+import unicodedata
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -54,9 +56,11 @@ ARRANQUE_S = 0.4  # of speech in hand before the first word sounds
 SIN_AUDIO_S = 2.5  # longer than a network hiccup: the device closed the microphone in the middle of a phrase
 AVISO_S = 2.5
 RENDIRSE_S = 8.0
-# Talking over the answer: the voice has to be the one that asked. Measured with recordings of a house: one second
-# recognises it nine times out of ten, a single word seven; another person never went over 0.35.
-PARECIDO = 0.37
+# Talking over the answer: the voice has to be the one that asked. Measured with recordings of a house, its own voice
+# cancelled: whoever asked always reaches 0.54; the television, other people and its echo stay under 0.42.
+PARECIDO = 0.45
+PARECIDO_FRASE = 0.40  # the whole phrase that cut it, heard in silence: not that much, and it was not them
+ACUERDO = 0.65  # between what is heard with the names of the house as a hint and without it: invented under 0.57, real over 0.75
 ENCIMA_PALABRA_S = 0.35  # shorter than this is a knock, not a word
 ENCIMA_MIN_S = 0.9
 ENCIMA_MAX_S = 1.5
@@ -205,6 +209,22 @@ def a_tope(audio: bytes, ganancia: float = GANANCIA) -> bytes:
     x = np.frombuffer(audio, dtype=np.int16).astype(np.float32)
     pico = float(np.abs(x).max()) if len(x) else 0.0
     return (x * min(ganancia, 32000.0 / max(pico, 1.0))).astype(np.int16).tobytes()
+
+
+def se_lo_inventa(con_pista: str, sin_pista: str, palabras: list[str]) -> bool:
+    """Given noise and the names of the house, the ear writes orders nobody gave («turn on the lounge»).
+
+    Without the names it hears something else, and the names are not there.
+    """
+
+    def limpio(texto: str) -> str:
+        sin_tildes = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if not unicodedata.combining(c))
+        return " ".join("".join(c if c.isalnum() else " " for c in sin_tildes).split())
+
+    con, sin = limpio(con_pista), limpio(sin_pista)
+    if difflib.SequenceMatcher(None, con, sin).ratio() >= ACUERDO:
+        return False
+    return any(f" {p} " in f" {con} " and f" {p} " not in f" {sin} " for p in map(limpio, palabras) if p)
 
 
 def quien_habla(firma: dict[str, Any]) -> str:
@@ -406,8 +426,7 @@ class Cerebro(FrameProcessor):
         huella = firma.get("huella")
         if huella is None:
             return
-        parecido = max(float(huella @ v) for v in self._voces)
-        parecido = max([parecido, *(s for n, s in (firma.get("similitudes") or {}).items() if n in self._personas)])
+        parecido = self._se_parece(huella, firma)
         suyo = float(huella @ self._suya) if self._suya is not None else 0.0
         corta = parecido >= PARECIDO and parecido > suyo
         logger.info(
@@ -418,6 +437,12 @@ class Cerebro(FrameProcessor):
             self._eco_hasta = hablado
         if corta and self._responde() and not self._cerrada:
             await self._corta(acabada)
+
+    def _se_parece(self, huella: Any, firma: dict[str, Any]) -> float:
+        """To whoever has been asking."""
+
+        suyas = (s for n, s in (firma.get("similitudes") or {}).items() if n in self._personas)
+        return max([*(float(huella @ v) for v in self._voces), *suyas])
 
     async def _corta(self, acabada: bool) -> None:
         # the phrase takes over at once: the audio keeps arriving while the answer is being stopped
@@ -548,14 +573,31 @@ class Cerebro(FrameProcessor):
 
         t = self._reloj()
         contexto = asyncio.create_task(situa())
+        pistas = self._palabras
+        sin_pista = asyncio.create_task(self._ia.oye(audio, self._hz, [])) if pistas else None
         try:
-            texto = await self._ia.oye(audio, self._hz, self._palabras)
+            texto = await self._ia.oye(audio, self._hz, pistas)
             oido = self._reloj()
             if es_ruido(texto, self._palabras):
                 return "", None
             c = await contexto
+            if f.cortando and f.huella is not None and self._voces:
+                parecido = self._se_parece(f.huella, f.firma)
+                if parecido < PARECIDO_FRASE:
+                    logger.info("Conversation {}: cut by somebody else ({:.2f}): {}", self._aparato, parecido, texto)
+                    return "", None
+            try:
+                otra = await sin_pista if sin_pista else texto
+            except Exception as err:  # the first one is good enough
+                logger.warning("Second hearing failed: {}", type(err).__name__)
+                otra = texto
+            if se_lo_inventa(texto, otra, pistas):
+                logger.info("Conversation {}: invented «{}», it was «{}»", self._aparato, texto, otra)
+                return "", None
         finally:
             contexto.cancel()
+            if sin_pista:
+                sin_pista.cancel()
         memoria = self._memoria()
         nota = CORTADA if f.cortando else SIN_NOMBRE if f.sin_nombre else LLAMADA
         if f.sin_nombre and memoria.pregunto():

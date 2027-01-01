@@ -50,6 +50,7 @@ class IA:
     def __init__(self, oye=(), decide=(), tarda=0.0, tarda_voz=0.0):
         self.a_oir, self.a_decidir, self.tarda, self.tarda_voz = list(oye), list(decide), tarda, tarda_voz
         self.audios, self.entradas, self.instrucciones, self.dicho = [], [], [], []
+        self.sin_pista = None  # what it hears without the names of the house: the same, unless told otherwise
 
     async def calienta(self):
         pass
@@ -58,8 +59,13 @@ class IA:
         pass
 
     async def oye(self, audio, hz, palabras):
+        if self.audios and audio is self.audios[-1]:  # the same phrase again, without the names
+            await asyncio.sleep(self.tarda)
+            if isinstance(self.sin_pista, Exception):
+                raise self.sin_pista
+            return self.oido if self.sin_pista is None else self.sin_pista
         self.audios.append(audio)
-        oido = self.a_oir.pop(0) if len(self.a_oir) > 1 else self.a_oir[0]
+        self.oido = oido = self.a_oir.pop(0) if len(self.a_oir) > 1 else self.a_oir[0]
         await asyncio.sleep(self.tarda)
         return oido
 
@@ -388,6 +394,26 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.casa.habla, [dicho])
             self.assertEqual(guardado[0][2:], ("Hola", {"persona": "Ana", "seguridad": seguridad}))
 
+    def test_lo_que_se_inventa_el_oido(self):
+        casa = ["Alexa", "Salón", "Aseo 1", "Techo"]
+        for con, sin, inventa in (
+            ("Alexa, enciende el Salón.", "Déjame pasar.", True), ("Aseo 1.", "Eso.", True), ("Alexa.", "", True),
+            ("Apaga la luz del Salón.", "apaga la luz del salon", False), ("El Techo.", "El pecho.", False),
+            ("A 23.", "A veintitrés.", False), ("Hola.", "Ola", False),
+        ):
+            self.assertEqual(c.se_lo_inventa(con, sin, casa), inventa, con)
+
+    async def test_una_orden_que_nadie_ha_dicho_no_se_cumple(self):
+        for sin_pista, mandado in (("Déjame pasar", 0), ("enciende la lampara", 1), (httpx.ReadTimeout("no"), 1)):
+            self.monta(IA(["Enciende la Lámpara"], [orden()]), Hogar([{"decir": "Encendida", "hecho": "x"}]))
+            self.ia.sin_pista = sin_pista
+            self.cerebro.despierta()  # the names of the house arrive
+            await asyncio.sleep(0.01)
+            await self.frase()
+            await self.acaba()
+            self.assertEqual(len(self.casa.mandado), mandado)
+            c.MEMORIAS.clear()
+
     async def test_la_pantalla_sabe_quien_cree_que_habla(self):
         for seguridad, parecido, dice in (("segura", 0.834, "Ana, 83 %"), ("dudosa", 0.43, "¿Ana?, 43 %"), ("desconocida", -0.1, "No te conozco la voz, 0 %")):
             firma = {"persona": "Ana", "seguridad": seguridad, "similitudes": {"Ana": parecido, "Luis": -0.2}}
@@ -477,6 +503,16 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.cerebro._hablando, quien)
             self.assertEqual(len(self.ia.audios), 1)
             self.cerebro.despierta()
+
+    async def test_si_la_frase_que_la_ha_cortado_es_de_otro_no_se_le_hace_caso(self):
+        self.encima(["¿Qué tiempo hace?", "Enciende la lámpara"], [Decision(texto="uno dos tres cuatro"), orden()])
+        await self.pregunta_y_le_contesta()
+        await self.despacio([*self.voz(0, 0.5), *self.voz(self.ANA, 1)])
+        self.assertFalse(self.cerebro._hablando)
+        await self.despacio([*self.voz(self.TELE, 4), NADA])
+        await self.acaba()
+        self.assertEqual(self.casa.mandado, [])
+        self.assertEqual(self.textos(), ["¿Qué tiempo hace?", ""])
 
     async def test_con_otro_alexa_manda_la_voz_de_quien_llama(self):
         self.encima(["¿Qué tiempo hace?"], [Decision(texto="uno dos tres cuatro")])
