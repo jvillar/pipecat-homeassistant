@@ -27,8 +27,8 @@ from loguru import logger
 from pipecat.frames.frames import Frame, InputAudioRawFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
-MODELO = Path(os.environ.get("VOICEPRINT_MODEL", "/opt/huellas/campplus.onnx"))
-AJUSTES_POR_DEFECTO = {"umbral_seguro": 0.60, "umbral_dudoso": 0.45, "guardar_dias": 0}
+MODELO = Path(os.environ.get("VOICEPRINT_MODEL", "/opt/huellas/campplus-zh-en.onnx"))
+AJUSTES_POR_DEFECTO = {"umbral_seguro": 0.50, "umbral_dudoso": 0.40, "guardar_dias": 0}
 # the server's voice detection reports the start late (its own padding plus the network): take a little earlier
 ADELANTO_INICIO_S = 0.8
 DESCONOCIDA = {"persona": "", "seguridad": "desconocida"}
@@ -120,7 +120,8 @@ class Huellas:
         return datos
 
     def _personas(self) -> dict:
-        return self._leer("personas.json", {})
+        # voiceprints of two models cannot be compared, even if they are the same size
+        return {n: p for n, p in self._leer("personas.json", {}).items() if p.get("modelo") == MODELO.stem}
 
     def personas(self) -> dict[str, int]:
         return {nombre: int(p["frases"]) for nombre, p in self._personas().items()}
@@ -132,9 +133,9 @@ class Huellas:
         if actual:
             n = int(actual["frases"])
             suma = np.asarray(actual["huella"], dtype=np.float32) * n + nueva
-            datos[persona] = {"huella": (suma / (n + 1)).tolist(), "frases": n + 1}
+            datos[persona] = {"huella": (suma / (n + 1)).tolist(), "frases": n + 1, "modelo": MODELO.stem}
         else:
-            datos[persona] = {"huella": nueva.tolist(), "frases": 1}
+            datos[persona] = {"huella": nueva.tolist(), "frases": 1, "modelo": MODELO.stem}
         self._escribir("personas.json", datos)
 
     def olvidar(self, persona: str) -> None:

@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 import httpx
+import numpy as np
 
 ADDON_ROOT = Path(__file__).resolve().parents[1] / "addons" / "pipecat_assist"
 if ADDON_ROOT.is_dir():
@@ -370,6 +371,108 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             await self.acaba()
             self.assertEqual(self.casa.habla, [dicho])
             self.assertEqual(guardado[0][2:], ("Hola", {"persona": "Ana", "seguridad": seguridad}))
+
+    # talking over the answer: each voice is the value of its samples, and its voiceprint a direction
+
+    ELLA, ANA, TELE = 9, 1, 5
+
+    def encima(self, oye, decide, **mas):
+        """A device with the microphone open while it speaks. Ana calls; the long answer leaves time to talk over it."""
+
+        def firma(audio, hz):
+            v = [0.0] * 10
+            for b in audio[:: 320]:
+                v[b] += 1.0
+            v[0] = 0.0
+            n = sum(x * x for x in v) ** 0.5 or 1.0
+            return {"persona": "", "seguridad": "desconocida", "huella": np.array(v) / n}
+
+        ia = IA(oye, decide)
+
+        async def habla(texto, estilo=""):
+            ia.dicho.append(texto)
+            yield bytes([self.ELLA, 0]) * (24000 * 3)
+
+        ia.habla = habla
+        self.monta(ia, Hogar(), firma=firma, encima=True, **mas)
+
+    @staticmethod
+    def voz(quien, segundos):
+        return [bytes([quien, 0]) * 160] * int(segundos * 100)
+
+    async def pregunta_y_le_contesta(self):
+        await self.oye(*self.voz(self.ANA, 1), NADA)
+        await asyncio.sleep(FIN + 0.1)
+        self.assertTrue(self.cerebro._hablando)
+
+    async def despacio(self, trozos):
+        for t in trozos:
+            await self.cerebro._oye(t)
+            await asyncio.sleep(0.0005)
+
+    async def test_la_corta_quien_le_ha_preguntado(self):
+        self.encima(["¿Qué tiempo hace?", "No, mañana"], [Decision(texto="uno dos tres cuatro"), Decision(texto="Llueve")])
+        await self.pregunta_y_le_contesta()
+        await self.despacio([*self.voz(0, 1), *self.voz(self.ANA, 1.5)])
+        self.assertFalse(self.cerebro._hablando)
+        self.assertEqual(self.tipos(InterruptionFrame), [InterruptionFrame])
+        self.assertGreater(len(self.cerebro._frase.audio) / 32000, 1.4)  # not one word of it is lost
+        await self.oye(NADA)
+        await asyncio.sleep(FIN + 0.1)
+        self.assertEqual(self.ia.entradas[1][-2:], [("developer", c.CORTADA), ("user", "No, mañana")])
+        self.assertEqual(self.ia.dicho, ["uno dos tres cuatro", "Llueve"])
+        self.assertEqual(len(self.tipos(UserStartedSpeakingFrame)), 2)
+
+    async def test_lo_que_decia_ella_no_entra_en_la_frase(self):
+        self.encima(["¿Qué tiempo hace?", "No, mañana"], [Decision(texto="uno dos tres cuatro")])
+        await self.pregunta_y_le_contesta()
+        await self.despacio([*self.voz(self.ELLA, 2), *self.voz(self.ANA, 1.5)])
+        self.assertFalse(self.cerebro._hablando)
+        audio = bytes(self.cerebro._frase.audio)[::2]
+        self.assertGreater(audio.count(self.ANA) / 16000, 1.4)
+        self.assertLess(audio.count(self.ELLA) / 16000, 0.6)
+
+    async def test_una_palabra_suelta_tambien_la_corta(self):
+        self.encima(["¿Qué tiempo hace?", "Para"], [Decision(texto="uno dos tres cuatro"), Decision(texto="")])
+        await self.pregunta_y_le_contesta()
+        await self.despacio([*self.voz(0, 0.5), *self.voz(self.ANA, 0.5), NADA])
+        await asyncio.sleep(0.05)
+        self.assertFalse(self.cerebro._hablando)
+        await self.acaba()
+        self.assertEqual(self.textos(), ["¿Qué tiempo hace?", "Para", ""])
+
+    async def test_ni_otra_voz_ni_su_eco_ni_un_golpe_la_cortan(self):
+        for quien, segundos in ((self.TELE, 2), (self.ELLA, 2), (self.ANA, 0.2)):
+            self.encima(["¿Qué tiempo hace?"], [Decision(texto="uno dos tres cuatro")])
+            await self.pregunta_y_le_contesta()
+            await self.despacio([*self.voz(0, 0.5), *self.voz(quien, segundos), NADA])
+            await asyncio.sleep(0.05)
+            self.assertTrue(self.cerebro._hablando, quien)
+            self.assertEqual(len(self.ia.audios), 1)
+            self.cerebro.despierta()
+
+    async def test_con_otro_alexa_manda_la_voz_de_quien_llama(self):
+        self.encima(["¿Qué tiempo hace?"], [Decision(texto="uno dos tres cuatro")])
+        await self.pregunta_y_le_contesta()
+        self.cerebro.despierta()
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(self.cerebro._voces), 0)
+        await self.oye(NADA, *self.voz(self.TELE, 1), NADA)
+        await asyncio.sleep(FIN + 0.1)
+        self.assertTrue(self.cerebro._hablando)
+        await self.despacio([*self.voz(0, 0.5), *self.voz(self.ANA, 1.5)])
+        self.assertTrue(self.cerebro._hablando)
+
+    async def test_lo_que_queda_por_sonar_en_la_pantalla_no_es_una_frase(self):
+        self.encima(["¿Qué tiempo hace?"], [Decision(texto="uno")])
+        await self.pregunta_y_le_contesta()
+        await self.acaba(4)
+        self.assertFalse(self.cerebro._hablando)
+        await self.oye(*self.voz(self.ELLA, 0.5), NADA)
+        self.assertIsNone(self.cerebro._frase)
+        self.cerebro._cola_hasta = 0.0
+        await self.oye(*self.voz(self.TELE, 0.5))
+        self.assertIsNotNone(self.cerebro._frase)
 
 
 class CasaTests(unittest.IsolatedAsyncioTestCase):

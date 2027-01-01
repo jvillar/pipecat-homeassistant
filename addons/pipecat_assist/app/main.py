@@ -5572,7 +5572,8 @@ def _brain_voiceprint(aparato: str):
         if len(audio) < sample_rate * 2 * 0.3:
             return dict(DESCONOCIDA)
         try:
-            return HUELLAS.identificar(HUELLAS.huella(audio, sample_rate))
+            huella = HUELLAS.huella(audio, sample_rate)
+            return {**HUELLAS.identificar(huella), "huella": huella}
         except Exception as err:  # a missing model must not break the conversation
             logger.warning("Voiceprint failed: {}", err)
             return dict(DESCONOCIDA)
@@ -5618,7 +5619,8 @@ async def _run_brain_session(
     firma, al_terminar = _brain_voiceprint(aparato)
     serializer = getattr(getattr(transport, "_params", None), "serializer", None)
     al_cerrar = serializer.protocol.stop_listening if serializer is not None else None
-    cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes, al_cerrar=al_cerrar)
+    cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes, al_cerrar=al_cerrar,
+                      encima=config.esphome_talk_over_known_voices)
     salida = transport.output()
     send_ahead(salida)
     worker = PipelineWorker(

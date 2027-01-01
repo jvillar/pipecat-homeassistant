@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -66,7 +67,7 @@ class HuellasTests(unittest.TestCase):
         h.aprender("José", np.array([1.0, 0.0]))
         segura = h.identificar(np.array([1.0, 0.1]))
         self.assertEqual((segura["persona"], segura["seguridad"]), ("José", "segura"))
-        dudosa = h.identificar(np.array([0.5, 0.8]))
+        dudosa = h.identificar(np.array([0.5, 1.0]))
         self.assertEqual((dudosa["persona"], dudosa["seguridad"]), ("José", "dudosa"))
         lejos = h.identificar(np.array([0.0, 1.0]))
         self.assertEqual((lejos["persona"], lejos["seguridad"]), ("", "desconocida"))
@@ -85,6 +86,14 @@ class HuellasTests(unittest.TestCase):
         self.assertEqual(otra.personas(), {"José": 2})
         s = otra.identificar(np.array([1.0, 1.0]))
         self.assertGreater(s["similitudes"]["José"], 0.99)
+
+    def test_las_huellas_de_otro_modelo_no_valen(self):
+        h = self._huellas()
+        h.aprender("Ana", np.array([1.0, 0.0]))
+        with mock.patch("app.huella.MODELO", Path("/otro.onnx")):
+            self.assertEqual(h.personas(), {})
+            self.assertEqual(h.identificar(np.array([1.0, 0.0]))["persona"], "")
+        self.assertEqual(h.personas(), {"Ana": 1})
 
     def test_olvidar_borra_a_la_persona(self):
         h = self._huellas()
