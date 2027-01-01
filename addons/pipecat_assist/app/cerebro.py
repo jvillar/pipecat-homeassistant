@@ -211,6 +211,10 @@ def a_tope(audio: bytes, ganancia: float = GANANCIA) -> bytes:
     return (x * min(ganancia, 32000.0 / max(pico, 1.0))).astype(np.int16).tobytes()
 
 
+# what anybody may ask for without calling it by its name: it changes nothing. Any other tool is an order
+SOLO_MIRAN = frozenset({"ensenar", "historial", "tiempo_fuera", "ignorar"})
+
+
 def se_lo_inventa(con_pista: str, sin_pista: str, palabras: list[str]) -> bool:
     """Given noise and the names of the house, the ear writes orders nobody gave («turn on the lounge»).
 
@@ -619,11 +623,27 @@ class Cerebro(FrameProcessor):
     def _quien(f: Frase) -> str:
         return f.firma.get("persona", "") if f.firma.get("seguridad") == "segura" else ""
 
+    @staticmethod
+    def _orden_ajena(f: Frase, d: Any) -> bool:
+        """An order, without calling it, in a voice that is not enrolled. With nobody enrolled there is no telling."""
+
+        similitudes = f.firma.get("similitudes") or {}
+        if not f.sin_nombre or not similitudes or max(similitudes.values()) >= PARECIDO:
+            return False
+        return any(n not in SOLO_MIRAN for n, _ in d.llamadas)
+
     async def _contesta(self, f: Frase, texto: str, decidido: Any) -> None:
         if self._apuntes is not None:
             self._apuntes.quien(f.firma, a_tope(bytes(f.audio)), self._hz)
         if texto and self._al_terminar is not None:
             self._suelta(asyncio.to_thread(self._al_terminar, a_tope(bytes(f.audio)), self._hz, texto, f.firma))
+        if decidido and self._orden_ajena(f, decidido[1]):
+            logger.info("Conversation {} order in an unknown voice: {}", self._aparato, texto)
+            if self._apuntes is not None:
+                self._apuntes.oye(texto)
+                self._apuntes.nota("ignorada", "orden de una voz desconocida")
+            decidido = None
+            self._deja_de_escuchar()
         ignora = next((a for n, a in decidido[1].llamadas if n == "ignorar"), None) if decidido else None
         if decidido and ignora is not None and len(decidido[1].llamadas) == 1:
             logger.info("Conversation {} not for the assistant: {}", self._aparato, texto)
@@ -680,6 +700,8 @@ class Cerebro(FrameProcessor):
             d = await asyncio.wait_for(
                 self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*antes, *consultas], c["herramientas"]), self._plazos[1]
             )
+            if self._orden_ajena(f, d):
+                return d.texto
         return self._frases.get("fallo") or SIN_CASA
 
     # ---------------------------------------------------------------- the voice

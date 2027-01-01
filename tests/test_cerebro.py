@@ -414,6 +414,20 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.casa.mandado), mandado)
             c.MEMORIAS.clear()
 
+    async def test_sin_llamarla_solo_mandan_las_voces_conocidas(self):
+        mira = Decision(llamadas=[("ensenar", {"vista": "x", "decir": "Ahí va"})])
+        for similitudes, llamada, decide, mandado in (
+            ({"Ana": 0.25}, False, orden(), 0), ({"Ana": 0.25, "Luis": 0.6}, False, orden(), 1), ({"Ana": 0.25}, True, orden(), 1),
+            ({}, False, orden(), 1), ({"Ana": 0.25}, False, mira, 1),
+        ):
+            firma = {"persona": "", "seguridad": "desconocida", "similitudes": similitudes}
+            self.monta(IA(["Enciende la lámpara"], [decide]), Hogar([{"decir": "Hecho", "hecho": "x"}]), firma=lambda a, hz, f=firma: dict(f))
+            self.cerebro._ha_contestado = not llamada
+            await self.frase()
+            await self.acaba()
+            self.assertEqual(len(self.casa.mandado), mandado, (similitudes, llamada))
+            c.MEMORIAS.clear()
+
     async def test_la_pantalla_sabe_quien_cree_que_habla(self):
         for seguridad, parecido, dice in (("segura", 0.834, "Ana, 83 %"), ("dudosa", 0.43, "¿Ana?, 43 %"), ("desconocida", -0.1, "No te conozco la voz, 0 %")):
             firma = {"persona": "Ana", "seguridad": seguridad, "similitudes": {"Ana": parecido, "Luis": -0.2}}
