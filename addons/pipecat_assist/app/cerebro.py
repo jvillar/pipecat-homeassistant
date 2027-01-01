@@ -53,10 +53,18 @@ RENDIRSE_S = 8.0
 MEMORIA_S = 300.0
 MEMORIA_MAX = 40
 VUELTAS = 3  # ask for a piece of data, correct a name that was not right, and answer
+LLAMADA = (
+    "They have just called you by your name, so this is for you: answer it, also if it is a greeting, a complaint, a joke or small talk, "
+    "and if you do not understand it, say so briefly. Still, sometimes you wake up by mistake: ignore it if it is plainly the television, "
+    "another language or a scrap of a conversation between other people."
+)
 SIN_NOMBRE = (
-    "They have not said your name: this was picked up just after your last answer, while people may be talking among themselves. "
-    "Short answers, corrections, more details about the last thing, and orders or questions that you can deal with are for you. "
-    "Complaints, comments and talk between people are not, even if they could fit: ignore them."
+    "They have not said your name this time: you were still listening after your last answer. The person who was talking to you usually goes on, "
+    "but others may be talking among themselves. It is for you if it is an order, a question you can deal with, a short answer, a correction or "
+    "a detail about the last thing, or if it is said to someone («you») and would make sense said to a voice assistant: how are you, tell me "
+    "something, you are clever or silly. Ignore it if it only makes sense between people: their own plans and things, errands, "
+    "other people, what one of them did or has to do. This only tells you who is being spoken to, not what to do: a question is "
+    "answered without changing anything, and an earlier order that was not carried out stays that way unless they repeat it now."
 )
 SIN_CASA = "Sorry, that did not work."
 
@@ -412,8 +420,8 @@ class Cerebro(FrameProcessor):
         finally:
             contexto.cancel()
         memoria = self._memoria()
-        nota = [{"role": "developer", "content": SIN_NOMBRE}] if f.sin_nombre else []
-        d = await self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*memoria.hilo, *nota, {"role": "user", "content": texto}], c["herramientas"])
+        nota = {"role": "developer", "content": SIN_NOMBRE if f.sin_nombre else LLAMADA}
+        d = await self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*memoria.hilo, nota, {"role": "user", "content": texto}], c["herramientas"])
         logger.info("Text engine {}: heard in {:.2f} s, decided in {:.2f} s", self._aparato, oido - t, self._reloj() - oido)
         propone = junta([str(a.get("decir") or "") for _, a in d.llamadas]) if d.llamadas else d.texto
         if propone:
