@@ -7,6 +7,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import httpx
 import numpy as np
@@ -350,6 +351,20 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.ia.audios), 1)
             self.assertEqual(self.cerebro._cerrada, not llamada)
 
+    async def test_dos_voces_a_la_vez_no_se_recortan(self):
+        for entra, sale in ((1000, 4000), (16000, 32000)):
+            x = np.frombuffer(c.a_tope(np.array([entra, -entra // 2, 0], dtype=np.int16).tobytes()), dtype=np.int16)
+            self.assertEqual(list(x), [sale, -sale // 2, 0])
+        self.assertEqual(c.a_tope(b""), b"")
+
+    async def test_tras_preguntar_se_sabe_que_viene_la_respuesta(self):
+        self.monta(IA(["Enciende", "La de la entrada"], [Decision(texto="¿Cuál?"), Decision(texto="Hecho")]), Hogar())
+        await self.frase()
+        await self.acaba()
+        await self.frase()
+        await self.acaba()
+        self.assertEqual(self.ia.entradas[1][-2], ("developer", c.SIN_NOMBRE + c.PREGUNTO))
+
     async def test_la_memoria_caduca(self):
         ahora = [1000.0]
         m = c.Memoria()
@@ -394,6 +409,9 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
             yield bytes([self.ELLA, 0]) * (24000 * 3)
 
         ia.habla = habla
+        igual = mock.patch.object(c, "a_tope", lambda audio: audio)  # here the level says whose voice it is
+        igual.start()
+        self.addCleanup(igual.stop)
         self.monta(ia, Hogar(), firma=firma, encima=True, **mas)
 
     @staticmethod

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import numpy as np
 from loguru import logger
 from pipecat.audio.vad.vad_analyzer import VADState
 from pipecat.frames.frames import (
@@ -44,6 +45,7 @@ DOMINIO = "pantallas"
 MUESTRAS_VOZ = 24000
 SILENCIO_CORTO_S = 0.2  # the detector's own silence: here the early work starts
 FIN_DE_FRASE_S = 0.9  # measured with recordings: people stop 0.8 s in the middle of a request
+GANANCIA = 4  # the device sends the microphone as it is, so that two voices at once fit: a person one metre away is faint
 ANTES_S = 0.8  # what is kept from before the detector noticed the voice
 FRASE_MAX_S = 20.0
 FRASE_SIN_NOMBRE_MAX_S = 8.0  # nobody has called it: people chatting would keep it listening
@@ -76,6 +78,7 @@ SIN_NOMBRE = (
     "other people, what one of them did or has to do. This only tells you who is being spoken to, not what to do: a question is "
     "answered without changing anything, and an earlier order that was not carried out stays that way unless they repeat it now."
 )
+PREGUNTO = " You have just asked them something, so this is most likely the answer, even if a word of it was misheard or it starts with a complaint."
 CORTADA = (
     "You were speaking and the person who asked you has started to talk over you, so you have stopped. What they say now is usually for you: "
     "that you stop, a correction, or the next request; do not resume what you were saying unless they ask. If they only want you to stop, "
@@ -195,6 +198,14 @@ def pitido(frecuencia: float = 660.0, segundos: float = 0.09, volumen: float = 0
     ).tobytes()
 
 
+def a_tope(audio: bytes, ganancia: float = GANANCIA) -> bytes:
+    """Louder, without ever clipping."""
+
+    x = np.frombuffer(audio, dtype=np.int16).astype(np.float32)
+    pico = float(np.abs(x).max()) if len(x) else 0.0
+    return (x * min(ganancia, 32000.0 / max(pico, 1.0))).astype(np.int16).tobytes()
+
+
 def es_ruido(texto: str, palabras: list[str]) -> bool:
     """No words, or the list of names it was given: that is what it writes down when there is nothing to hear."""
 
@@ -221,12 +232,15 @@ class Cerebro(FrameProcessor):
         plazos: tuple[float, float] = (AVISO_S, RENDIRSE_S),
         fin_de_frase: float = FIN_DE_FRASE_S,
         encima: bool = False,
+        al_hablar_encima: Callable[[bytes, int, str], None] | None = None,
     ):
         super().__init__()
         self._ia, self._casa, self._vad, self._aparato = ia, casa, vad, aparato
         self._firma, self._al_terminar, self._apuntes, self._reloj = firma, al_terminar, apuntes, reloj
         self._plazos, self._fin_de_frase = plazos, fin_de_frase
         self._al_cerrar = al_cerrar
+        self._al_hablar_encima = al_hablar_encima
+        self._durante = bytearray()  # the microphone while it spoke, to measure
         self._encima = encima  # the device leaves the microphone open while it speaks
         self._voces: deque[Any] = deque(maxlen=6)  # the voiceprints of those who have asked since it was called
         self._personas: set[str] = set()
@@ -323,9 +337,11 @@ class Cerebro(FrameProcessor):
         # its own voice, or what arrives until the device closes the microphone
         if self._cerrada or (self._hablando and not self._encima):
             return
-        estado = await self._vad.analyze_audio(audio)
+        estado = await self._vad.analyze_audio(a_tope(audio))
         if self._responde():
             self._guarda(audio, ENCIMA_GUARDA_S)
+            if self._al_hablar_encima is not None and len(self._durante) < 60 * self._hz * 2:
+                self._durante += audio
             self._oye_encima(estado, len(audio) / 2 / self._hz)
             return
         f = self._frase
@@ -509,7 +525,7 @@ class Cerebro(FrameProcessor):
         await self.push_frame(OutputAudioRawFrame(pitido(), MUESTRAS_VOZ, 1))  # not an answer: the device keeps waiting
 
     async def _piensa_en(self, f: Frase) -> tuple[str, Any]:
-        audio = bytes(f.audio)
+        audio = a_tope(bytes(f.audio))
 
         async def situa() -> dict[str, Any]:
             if self._firma is not None:
@@ -529,7 +545,10 @@ class Cerebro(FrameProcessor):
         finally:
             contexto.cancel()
         memoria = self._memoria()
-        nota = {"role": "developer", "content": CORTADA if f.cortando else SIN_NOMBRE if f.sin_nombre else LLAMADA}
+        nota = CORTADA if f.cortando else SIN_NOMBRE if f.sin_nombre else LLAMADA
+        if f.sin_nombre and memoria.pregunto():
+            nota += PREGUNTO
+        nota = {"role": "developer", "content": nota}
         d = await self._ia.decide(f"{c['instrucciones']}\n{c['estado']}", [*memoria.hilo, nota, {"role": "user", "content": texto}], c["herramientas"])
         logger.info("Text engine {}: heard in {:.2f} s, decided in {:.2f} s", self._aparato, oido - t, self._reloj() - oido)
         propone = junta([str(a.get("decir") or "") for _, a in d.llamadas]) if d.llamadas else d.texto
@@ -548,9 +567,9 @@ class Cerebro(FrameProcessor):
 
     async def _contesta(self, f: Frase, texto: str, decidido: Any) -> None:
         if self._apuntes is not None:
-            self._apuntes.quien(f.firma, bytes(f.audio), self._hz)
+            self._apuntes.quien(f.firma, a_tope(bytes(f.audio)), self._hz)
         if texto and self._al_terminar is not None:
-            self._suelta(asyncio.to_thread(self._al_terminar, bytes(f.audio), self._hz, texto, f.firma))
+            self._suelta(asyncio.to_thread(self._al_terminar, a_tope(bytes(f.audio)), self._hz, texto, f.firma))
         ignora = next((a for n, a in decidido[1].llamadas if n == "ignorar"), None) if decidido else None
         if decidido and ignora is not None and len(decidido[1].llamadas) == 1:
             logger.info("Conversation {} not for the assistant: {}", self._aparato, texto)
@@ -615,6 +634,7 @@ class Cerebro(FrameProcessor):
         logger.info("Conversation {} assistant: {}", self._aparato, texto)
         self._hablando, self._suena_desde, segundos, entero = True, None, 0.0, False
         self._nadie_encima()
+        self._durante.clear()
         muestra = bytearray() if self._encima and self._firma is not None and self._suya is None else None
         if self._con_voz:  # the rest of what they were saying will not be heard
             self._con_voz, self._frase = False, None
@@ -644,6 +664,8 @@ class Cerebro(FrameProcessor):
             self._ha_contestado = True
             sonado = 0.0 if self._suena_desde is None else self._reloj() - self._suena_desde
             self._hablando = False
+            if self._durante:
+                self._suelta(asyncio.to_thread(self._al_hablar_encima, bytes(self._durante), self._hz, texto))
             if entero and self._encima:
                 self._cola_hasta = self._reloj() + COLA_S
             dicho = texto if entero else _hasta(texto, sonado, segundos)

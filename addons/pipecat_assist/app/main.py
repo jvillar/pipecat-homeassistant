@@ -2808,6 +2808,15 @@ async def api_huellas_turnos(request: Request):
     return {"turnos": filas}
 
 
+@app.get("/api/huellas/turnos/{turno}/audio")
+async def api_huellas_turno_audio(turno: str, request: Request):
+    _solo_desde_home_assistant(request)
+    wav = HUELLAS.carpeta / "turnos" / f"{turno}.wav"
+    if not re.fullmatch(r"[0-9-]+", turno) or not wav.exists():
+        raise HTTPException(status_code=404, detail="unknown turn")
+    return FileResponse(wav, media_type="audio/wav")
+
+
 @app.post("/api/huellas/turnos/{turno}/aprender")
 async def api_huellas_turno_aprender(turno: str, request: Request):
     """Enrol a recorded turn as one person's (for labelling the measuring day afterwards)."""
@@ -5589,7 +5598,13 @@ def _brain_voiceprint(aparato: str):
         except Exception as err:
             logger.warning("Could not keep the turn recording: {}", err)
 
-    return firma, al_terminar
+    def al_hablar_encima(audio: bytes, sample_rate: int, texto: str) -> None:
+        try:
+            HUELLAS.guardar_turno(audio, sample_rate, {"aparato": aparato, "texto": texto, "encima": True, "similitudes": {}})
+        except OSError as err:
+            logger.warning("Could not keep the microphone of an answer: {}", err)
+
+    return firma, al_terminar, al_hablar_encima
 
 
 async def _run_brain_session(
@@ -5616,11 +5631,11 @@ async def _run_brain_session(
     casa = Casa(f"{SUPERVISOR_URL}/core/api/", os.getenv("SUPERVISOR_TOKEN", ""), aparato)
     vad = SileroVADAnalyzer(params=VADParams(confidence=0.7, start_secs=0.12, stop_secs=SILENCIO_CORTO_S, min_volume=0.02))
     apuntes = Apuntes(CUADERNO, aparato)
-    firma, al_terminar = _brain_voiceprint(aparato)
+    firma, al_terminar, al_hablar_encima = _brain_voiceprint(aparato)
     serializer = getattr(getattr(transport, "_params", None), "serializer", None)
     al_cerrar = serializer.protocol.stop_listening if serializer is not None else None
     cerebro = Cerebro(ia, casa, vad, aparato, firma=firma, al_terminar=al_terminar, apuntes=apuntes, al_cerrar=al_cerrar,
-                      encima=config.esphome_talk_over_known_voices)
+                      encima=config.esphome_talk_over_known_voices, al_hablar_encima=al_hablar_encima)
     salida = transport.output()
     send_ahead(salida)
     worker = PipelineWorker(
