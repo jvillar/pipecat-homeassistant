@@ -44,6 +44,8 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.utils.time import time_now_iso8601
 
+from .recorte import Recorte
+
 DOMINIO = "pantallas"
 MUESTRAS_VOZ = 24000
 SILENCIO_CORTO_S = 0.2  # the detector's own silence: here the early work starts
@@ -66,6 +68,7 @@ ENCIMA_MIN_S = 0.9
 ENCIMA_MAX_S = 1.5
 ENCIMA_CADA_S = 0.3
 ENCIMA_GUARDA_S = 4.0
+MIRA_CADA_S = 0.5  # while they speak, whose voice it is
 COLA_S = 1.2  # the device still plays its cushion after the last of the answer has been sent
 MEMORIA_S = 300.0
 MEMORIA_MAX = 40
@@ -153,6 +156,8 @@ class Frase:
     cortando: bool = False  # said over its answer
     huella: Any = None
     llena: bool = False  # as long as a phrase can be: what comes next is not added
+    recorte: Recorte | None = None  # whose voice is each piece
+    mirado: int = 0  # bytes of it already looked at
     mandada: bool = False  # it has begun to be obeyed: from here on, new words are another phrase
 
 
@@ -285,6 +290,7 @@ class Cerebro(FrameProcessor):
         self._eco_hasta = 0.0  # of that voice, what was plainly its own
         self._toca = ENCIMA_MIN_S
         self._juicio: asyncio.Task | None = None
+        self._mirando: asyncio.Task | None = None
         self._cola_hasta = -math.inf
         self._ha_contestado = False  # since it was last called
         self._cerrada = False
@@ -383,6 +389,9 @@ class Cerebro(FrameProcessor):
         f = self._frase
         if f and not f.mandada and not f.llena:
             f.audio += audio
+            if f.recorte and f.recorte.sirve and len(f.audio) - f.mirado >= MIRA_CADA_S * self._hz * 2 and (self._mirando is None or self._mirando.done()):
+                f.mirado = len(f.audio)
+                self._mirando = self._suelta(self._mira(f))
         self._guarda(audio, ANTES_S)
         if estado == VADState.SPEAKING and not self._con_voz:
             self._con_voz = True
@@ -393,6 +402,23 @@ class Cerebro(FrameProcessor):
             if len(f.audio) > (FRASE_SIN_NOMBRE_MAX_S if f.sin_nombre else FRASE_MAX_S) * self._hz * 2:
                 f.llena = True
                 self._atiendela(f, self._reloj() - self._fin_de_frase)  # no silence to wait for
+
+    def _recorte(self, llamada: bool) -> Recorte | None:
+        return Recorte(self._firma, self._hz, llamada) if self._firma is not None else None
+
+    async def _mira(self, f: Frase) -> None:
+        """They may be over although the television goes on: there will be no silence to wait for."""
+
+        def ha_callado() -> bool:
+            audio = a_tope(bytes(f.audio))
+            f.recorte.mira(audio)
+            return f.recorte.ha_callado(audio)
+
+        callado = await asyncio.to_thread(ha_callado)
+        if callado and self._frase is f and self._con_voz and f.callado is None and not (f.llena or f.mandada):
+            logger.info("Conversation {}: who was talking is over, other voices go on", self._aparato)
+            f.llena = True
+            self._atiendela(f, self._reloj() - self._fin_de_frase)
 
     def _guarda(self, audio: bytes, segundos: float) -> None:
         self._antes.append(audio)
@@ -454,6 +480,7 @@ class Cerebro(FrameProcessor):
         if self._eco_hasta:  # the last sample that was its own already had some of the other voice
             voz = min(voz, voz - self._eco_hasta + ENCIMA_MAX_S / 3)
         f = self._frase = Frase(bytearray(self._lo_ultimo(voz + SILENCIO_CORTO_S * 2)), sin_nombre=True, cortando=self._hablando)
+        f.recorte = self._recorte(llamada=False)
         self._con_voz, self._hablando, self._cola_hasta = not acabada, False, -math.inf
         self._nadie_encima()
         respuesta = [t for t in self._atenciones if not t.done()]
@@ -479,6 +506,7 @@ class Cerebro(FrameProcessor):
                 await self._anuncia(UserStartedSpeakingFrame())
             return
         self._frase = Frase(bytearray(b"".join(self._antes)), sin_nombre=self._ha_contestado)
+        self._frase.recorte = self._recorte(llamada=not self._ha_contestado)
         if self._apuntes is not None:
             self._apuntes.empieza()
         await self._anuncia(UserStartedSpeakingFrame())
@@ -567,6 +595,8 @@ class Cerebro(FrameProcessor):
 
     async def _piensa_en(self, f: Frase) -> tuple[str, Any]:
         audio = a_tope(bytes(f.audio))
+        if f.recorte:
+            audio = await asyncio.to_thread(self._recorta, f.recorte, audio)
 
         async def situa() -> dict[str, Any]:
             if self._firma is not None:
@@ -613,6 +643,17 @@ class Cerebro(FrameProcessor):
         if propone:
             f.voz = VozPreparada(propone, self._ia.habla(propone, self._estilo))
         return texto, (c, d)
+
+    def _recorta(self, recorte: Recorte, audio: bytes) -> bytes:
+        t = time.perf_counter()
+        recorte.mira(audio, final=True)
+        dueno, suyo = recorte.suyo(audio)
+        if dueno:
+            logger.info(
+                "Trim {}: {:.1f} s of {:.1f} are of {}; {:.2f} s looking, {:.2f} of waiting", self._aparato, len(suyo) / 2 / self._hz,
+                len(audio) / 2 / self._hz, dueno, recorte.tardado, time.perf_counter() - t,
+            )
+        return suyo
 
     def _memoria(self) -> Memoria:
         m = MEMORIAS.setdefault(self._aparato, Memoria())

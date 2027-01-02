@@ -440,6 +440,49 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
 
     ELLA, ANA, TELE = 9, 1, 5
 
+    def con_ana_de_alta(self, oye, decide):
+        """Ana is enrolled. The level says whose voice it is; over half a window of hers sounds like her."""
+
+        def firma(audio, hz):
+            x = np.frombuffer(audio, np.int16)
+            ana = float((x == self.ANA * 1000).sum()) / max(1, int((x > 0).sum()))
+            return {"persona": "", "seguridad": "desconocida", "similitudes": {"Ana": 0.7 * ana}}
+
+        igual = mock.patch.object(c, "a_tope", lambda audio: (np.frombuffer(audio, np.int16) * 1000).astype(np.int16).tobytes())
+        igual.start()
+        self.addCleanup(igual.stop)
+        self.ANA, self.TELE = 2, 3
+        self.monta(IA(oye, decide), Hogar(), firma=firma)
+
+    @staticmethod
+    def ruido(quien, segundos):
+        return [bytes([quien, 0, 0, 0]) * 80] * int(segundos * 100)
+
+    async def test_lo_de_otros_no_llega_al_oido(self):
+        self.con_ana_de_alta(["Apaga la luz"], [Decision(texto="Vale")])
+        await self.oye(*self.ruido(self.ANA, 3), *self.ruido(self.TELE, 1.2), NADA)
+        await self.acaba()
+        oido = np.frombuffer(self.ia.audios[0], np.int16)
+        self.assertGreater((oido == 2000).sum() / 8000, 2.9)
+        self.assertLess((oido == 3000).sum() / 8000, 1.0)
+
+    async def test_no_espera_a_que_calle_la_tele(self):
+        self.con_ana_de_alta(["Apaga la luz"], [Decision(texto="Vale")])
+        for t in [*self.ruido(self.ANA, 3), *self.ruido(self.TELE, 6)]:
+            await self.cerebro._oye(t)
+            await asyncio.sleep(0.001)
+            if self.ia.audios:
+                break
+        self.assertTrue(self.ia.audios)
+        await self.acaba()
+        self.assertEqual(self.textos(), ["Apaga la luz"])
+
+    async def test_si_llama_un_desconocido_se_le_oye_entero(self):
+        self.con_ana_de_alta(["Apaga la luz"], [Decision(texto="Vale")])
+        await self.oye(*self.ruido(self.TELE, 2), *self.ruido(self.ANA, 2), NADA)
+        await self.acaba()
+        self.assertGreater(len(self.ia.audios[0]) / 32000, 3.9)
+
     def encima(self, oye, decide, **mas):
         """A device with the microphone open while it speaks. Ana calls; the long answer leaves time to talk over it."""
 
