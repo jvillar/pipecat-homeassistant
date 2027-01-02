@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import re
 import wave
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DE_FUERA_MAX = 700  # letters of an answer from the Internet
 
 
 class PeticionRechazada(RuntimeError):
@@ -24,6 +27,25 @@ class Decision:
     llamadas: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     texto: str = ""
     uso: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Encontrado:
+    texto: str
+    fuente: str = ""
+
+
+def _para_decir(texto: str) -> str:
+    """The links come even when asked not to."""
+
+    texto = re.sub(r"\s*\(\s*(?:\[[^\]]*\]\([^)]*\)[\s,;]*)+\)", "", texto)
+    texto = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", texto)
+    texto = re.sub(r"\s*\(?(?:https?://|www\.)[^\s)]+\)?", "", texto)
+    texto = " ".join(re.sub(r"[*_`#]+|^\s*[-•]\s+", "", texto, flags=re.M).split())
+    if len(texto) > DE_FUERA_MAX:
+        corto = texto[:DE_FUERA_MAX]
+        texto = corto[: corto.rfind(". ") + 1] or corto.rsplit(" ", 1)[0]
+    return texto
 
 
 def _wav(audio: bytes, sample_rate: int) -> bytes:
@@ -120,6 +142,26 @@ class OpenAI:
             elif x.get("type") == "message":
                 d.texto = " ".join([d.texto, *(y.get("text", "") for y in x.get("content") or [])]).strip()
         return d
+
+    async def busca(self, pregunta: str, instrucciones: str, sitio: dict[str, str]) -> Encontrado:
+        """Ask the Internet. Whoever reads the pages knows only the question: nothing of the house, and no tool to change it."""
+
+        cuerpo: dict[str, Any] = {
+            "model": self._modelo,
+            "instructions": instrucciones,
+            "input": pregunta,
+            "tools": [{"type": "web_search", "search_context_size": "low", "user_location": {"type": "approximate", **sitio}}],
+            "tool_choice": "required",
+            "reasoning": {"effort": "low"},
+            "store": False,
+        }
+        if self._rapido:
+            cuerpo["service_tier"] = "priority"
+        r = await self._pide("responses", json=cuerpo)
+        trozos = [y for x in r.get("output") or [] if x.get("type") == "message" for y in x.get("content") or []]
+        citas = [a["url"] for y in trozos for a in y.get("annotations") or [] if a.get("url")]
+        fuente = (urlsplit(citas[0]).hostname or "").removeprefix("www.") if citas else ""
+        return Encontrado(_para_decir(" ".join(y.get("text", "") for y in trozos)), fuente)
 
     async def habla(self, texto: str, estilo: str = "") -> AsyncIterator[bytes]:
         """PCM16 mono at 24 kHz, as it arrives."""

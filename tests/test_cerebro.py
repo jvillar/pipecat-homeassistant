@@ -17,7 +17,7 @@ if ADDON_ROOT.is_dir():
     sys.path.insert(0, str(ADDON_ROOT))
 
 from app import cerebro as c  # noqa: E402
-from app.cerebro_openai import Decision, OpenAI, PeticionRechazada  # noqa: E402
+from app.cerebro_openai import DE_FUERA_MAX, Decision, Encontrado, OpenAI, PeticionRechazada, _para_decir  # noqa: E402
 from pipecat.audio.vad.vad_analyzer import VADState  # noqa: E402
 from pipecat.frames.frames import (  # noqa: E402
     InputAudioRawFrame,
@@ -50,6 +50,7 @@ class IA:
     def __init__(self, oye=(), decide=(), tarda=0.0, tarda_voz=0.0):
         self.a_oir, self.a_decidir, self.tarda, self.tarda_voz = list(oye), list(decide), tarda, tarda_voz
         self.audios, self.entradas, self.instrucciones, self.dicho = [], [], [], []
+        self.buscado, self.fuera, self.tarda_fuera = [], Encontrado("Ganó el Cádiz.", "marca.com"), 0.05
         self.sin_pista = None  # what it hears without the names of the house: the same, unless told otherwise
 
     async def calienta(self):
@@ -81,6 +82,14 @@ class IA:
         self.dicho.append(texto)
         await asyncio.sleep(self.tarda_voz)
         yield b"\x01\x00" * 480  # 20 ms
+
+
+    async def busca(self, pregunta, instrucciones, sitio):
+        self.buscado.append((pregunta, instrucciones, sitio))
+        await asyncio.sleep(self.tarda_fuera)
+        if isinstance(self.fuera, Exception):
+            raise self.fuera
+        return self.fuera
 
 
 class Hogar:
@@ -281,6 +290,53 @@ class CerebroTests(unittest.IsolatedAsyncioTestCase):
         await self.acaba()
         self.assertEqual([x["role"] for x in c.MEMORIAS["pantalla"].hilo], ["user"])
         self.assertFalse(self.cerebro._hablando)
+
+    PERMISO = {"decir": "Voy a mirarlo.", "hecho": "se busca", "busca": {
+        "pregunta": "¿Quién ganó?", "sitio": {"country": "ES"}, "instrucciones": "Breve", "espera": 0.5, "nada": "No lo encuentro."}}
+
+    def pregunta_fuera(self, **mas):
+        self.monta(IA(["¿Quién ganó?"], [orden("buscar", pregunta="¿Quién ganó?", cerca=False)], **mas), Hogar([self.PERMISO]))
+
+    async def test_lo_de_internet_se_dice_sin_volver_por_la_cabeza(self):
+        self.pregunta_fuera()
+        await self.frase()
+        await self.acaba(3)
+        self.assertEqual(self.ia.buscado, [("¿Quién ganó?", "Breve", {"country": "ES"})])
+        self.assertEqual(self.ia.dicho, ["Voy a mirarlo.", "Ganó el Cádiz."])
+        self.assertEqual(len(self.ia.entradas), 1)
+        self.assertEqual([f.text for f in self.salen if isinstance(f, TTSTextFrame)], ["Voy a mirarlo.", "Ganó el Cádiz. (marca.com)"])
+        self.assertEqual(len([f for f in self.salen if isinstance(f, c.TTSStoppedFrame)]), 1)
+        self.assertEqual([x["content"] for x in list(c.MEMORIAS["pantalla"].hilo)[2:]], ["Voy a mirarlo.", c.DE_FUERA, "Ganó el Cádiz."])
+
+    async def test_si_internet_falla_o_tarda_lo_dice(self):
+        for fuera, tarda in ((PeticionRechazada("x"), 0), (Encontrado(""), 0), (Encontrado("Tarde"), 5)):
+            c.MEMORIAS.clear()
+            self.pregunta_fuera()
+            self.ia.fuera, self.ia.tarda_fuera = fuera, tarda
+            await self.frase()
+            await self.acaba(3)
+            self.assertEqual(self.ia.dicho[-1], "No lo encuentro.")
+
+    async def test_el_silencio_llega_hasta_que_la_respuesta_puede_sonar(self):
+        self.pregunta_fuera(tarda_voz=0.5)
+        self.ia.tarda_fuera = 0.3
+        await self.frase()
+        await self.acaba(4)
+        texto = next(i for i, f in enumerate(self.salen) if isinstance(f, TTSTextFrame) and "Cádiz" in f.text)
+        antes = [f for f in self.salen[:texto] if isinstance(f, TTSAudioRawFrame) and not any(f.audio)]
+        self.assertGreaterEqual(len(antes), 2)
+        self.assertTrue(any(self.salen[texto + 1].audio))
+
+    async def test_mientras_busca_sigue_sonando_silencio_y_se_puede_callar(self):
+        self.pregunta_fuera()
+        self.ia.tarda_fuera = 0.4
+        await self.frase()
+        await asyncio.sleep(FIN + 0.2)
+        self.assertGreaterEqual(sum(not any(f.audio) for f in self.salen if isinstance(f, TTSAudioRawFrame)), 2)
+        self.cerebro.despierta()
+        await self.acaba()
+        self.assertEqual(self.ia.dicho, ["Voy a mirarlo."])
+        self.assertNotIn("Ganó", str(c.MEMORIAS["pantalla"].hilo))
 
     async def test_mientras_habla_no_se_oye_a_si_misma(self):
         self.monta(IA(["Hola"], [Decision(texto="Buenas")], tarda_voz=0.4), Hogar())
@@ -647,6 +703,19 @@ class OpenAITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cuerpo.count(b'name="keywords[]"'), 2)
         self.assertIn(b'name="languages[]"\r\n\r\nes\r\n', cuerpo)
         self.assertIn(b"RIFF", cuerpo)
+
+    async def test_busca_solo_manda_la_pregunta(self):
+        texto = {"type": "output_text", "text": "Ganó el **Cádiz**. ([marca.com](https://www.marca.com/x?utm=1))",
+                 "annotations": [{"type": "url_citation", "url": "https://www.marca.com/x?utm=1"}]}
+        ia = self.cliente(lambda n: httpx.Response(200, json={"output": [{"type": "web_search_call"}, {"type": "message", "content": [texto]}]}))
+        self.assertEqual(await ia.busca("¿Quién ganó?", "Breve", {"country": "ES"}), Encontrado("Ganó el Cádiz.", "marca.com"))
+        cuerpo = json.loads(self.pedido[0].content)
+        self.assertEqual((cuerpo["input"], cuerpo["instructions"], [t["type"] for t in cuerpo["tools"]]), ("¿Quién ganó?", "Breve", ["web_search"]))
+
+    def test_lo_que_viene_de_fuera_se_puede_decir(self):
+        self.assertEqual(_para_decir("- Uno ([a](http://a.es/1), [b](http://b.es)).\n- Dos, en [el País](http://c.es) (https://d.es)."), "Uno. Dos, en el País.")
+        self.assertEqual(_para_decir("Abre a las 9:30 (hora local)."), "Abre a las 9:30 (hora local).")
+        self.assertLessEqual(len(_para_decir("Una frase larga. " * 90)), DE_FUERA_MAX)
 
     async def test_decide(self):
         salida = {"output": [{"type": "reasoning"}, {"type": "function_call", "name": "actuar", "arguments": '{"a": 1}'},
