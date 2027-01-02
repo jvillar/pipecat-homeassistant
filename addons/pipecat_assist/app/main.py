@@ -10,7 +10,6 @@ import hmac
 import json
 import os
 import re
-import sys
 import time
 import unicodedata
 import uuid
@@ -2785,31 +2784,6 @@ async def api_huellas_ajustes(request: Request):
     _solo_desde_home_assistant(request)
     cuerpo = await request.json()
     return HUELLAS.ajustar(**{k: cuerpo.get(k) for k in ("umbral_seguro", "umbral_dudoso", "guardar_dias")})
-
-
-MEDIDA_OIDO = Path("/tmp/medida_oido")
-
-
-@app.post("/api/medida/oido")
-async def api_mide_oido():
-    """Measures a local speech recogniser with the stored phrases (app/medida_oido.py)."""
-
-    proceso = getattr(app.state, "medida_oido", None)
-    if proceso is not None and proceso.returncode is None:
-        raise HTTPException(status_code=409, detail="Ya se está midiendo")
-    MEDIDA_OIDO.mkdir(exist_ok=True)
-    (MEDIDA_OIDO / "medida.json").unlink(missing_ok=True)
-    app.state.medida_oido = await asyncio.create_subprocess_exec(
-        sys.executable, str(Path(__file__).with_name("medida_oido.py")), str(HUELLAS.carpeta / "turnos"), str(MEDIDA_OIDO)
-    )
-    return {"ok": True}
-
-
-@app.get("/api/medida/oido")
-async def api_medida_oido():
-    proceso = getattr(app.state, "medida_oido", None)
-    hecho = MEDIDA_OIDO / "medida.json"
-    return {"midiendo": proceso is not None and proceso.returncode is None, "medida": json.loads(hecho.read_text()) if hecho.is_file() else None}
 
 
 @app.get("/api/huellas/turnos")
